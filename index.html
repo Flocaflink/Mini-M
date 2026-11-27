@@ -1858,38 +1858,46 @@
       })
 
       .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, payload => {
-        if (payload.new && db) {
-          const o = payload.new;
-          const localOrder = {
-            SalesID: o.sales_id,
-            Date: o.date,
-            CustomerID: o.customer_id,
-            CustomerName: o.customer_name,
-            Phone: o.phone,
-            DeliveryName: o.delivery_name,
-            DeliveryAddress: o.delivery_address,
-            TownshipCity: o.township_city,
-            ItemList: o.item_list,
-            Subtotal: o.subtotal,
-            DiscountType: o.discount_type,
-            DiscountAmount: o.discount_amount,
-            DiscountLabel: o.discount_label,
-            TotalAmount: o.total_amount,
-            PaymentType: o.payment_type,
-            PaidStatus: o.paid_status,
-            Status: o.status,
-            Remark: o.remark,
-            LastModified: o.last_modified,
-            _syncStatus: "synced"
-          };
-          const tx = db.transaction("orders", "readwrite");
-          tx.objectStore("orders").put(localOrder);
-          tx.oncomplete = () => {
-            renderOrdersTable();
-            renderAnalyticsDashboard();
-          };
-        }
-      })
+  if (payload.new && db) {
+    const tx = db.transaction("orders", "readwrite");
+    const store = tx.objectStore("orders");
+
+    const req = store.get(payload.new.sales_id);
+    req.onsuccess = () => {
+      const local = req.result;
+      if (local && local._syncStatus === "pending_upload") return; // <-- ADD THIS
+
+      const o = payload.new;
+      store.put({
+        SalesID: o.sales_id,
+        Date: o.date,
+        CustomerID: o.customer_id,
+        CustomerName: o.customer_name,
+        Phone: o.phone,
+        DeliveryName: o.delivery_name,
+        DeliveryAddress: o.delivery_address,
+        TownshipCity: o.township_city,
+        ItemList: o.item_list,
+        Subtotal: o.subtotal,
+        DiscountType: o.discount_type,
+        DiscountAmount: o.discount_amount,
+        DiscountLabel: o.discount_label,
+        TotalAmount: o.total_amount,
+        PaymentType: o.payment_type,
+        PaidStatus: o.paid_status,
+        Status: o.status,
+        Remark: o.remark,
+        LastModified: o.last_modified,
+        _syncStatus: "synced"
+      });
+    };
+
+    tx.oncomplete = () => {
+      renderOrdersTable();
+      renderAnalyticsDashboard();
+    };
+  }
+})
       .subscribe();
   }
 
@@ -1985,9 +1993,19 @@
     } catch (err) {
       console.warn("Supabase outbound push paused:", err);
     } finally {
-      isSyncingToSupabase = false;
-    }
+  isSyncingToSupabase = false;
+  const [pLeft, oLeft, cLeft] = await Promise.all([
+    dbGetAll("products"), dbGetAll("orders"), dbGetAll("customers")
+  ]);
+  if (
+    pLeft.some(x => x._syncStatus === "pending_upload") ||
+    oLeft.some(x => x._syncStatus === "pending_upload") ||
+    cLeft.some(x => x._syncStatus === "pending_upload")
+  ) {
+    setTimeout(pushPendingToSupabase, 200);
   }
+}
+}
 
 async function pushSettingsToSupabase() {
     if (!supabaseClient || !navigator.onLine) return;
@@ -2245,11 +2263,17 @@ async function pushSettingsToSupabase() {
         .gt("updated_at", lastSync);
 
       if (!oErr && oData && oData.length > 0) {
-        const txO = db.transaction("orders", "readwrite");
-        const oStore = txO.objectStore("orders");
-        oData.forEach(o => {
-          oStore.put({
-            SalesID: o.sales_id,
+  const localOrders = await dbGetAll("orders");
+  const localMap = new Map(localOrders.map(o => [o.SalesID, o]));
+
+  const txO = db.transaction("orders", "readwrite");
+  const oStore = txO.objectStore("orders");
+  oData.forEach(o => {
+    const local = localMap.get(o.sales_id);
+    if (local && local._syncStatus === "pending_upload") return; // <-- ADD THIS
+
+    oStore.put({
+      SalesID: o.sales_id,
             Date: o.date,
             CustomerID: o.customer_id,
             CustomerName: o.customer_name,
@@ -2298,12 +2322,18 @@ async function pushSettingsToSupabase() {
         .select("*")
         .gt("updated_at", lastSync);
 
-      if (!cErr && cData && cData.length > 0) {
-        const txC = db.transaction("customers", "readwrite");
-        const cStore = txC.objectStore("customers");
-        cData.forEach(c => {
-          cStore.put({
-            CustomerID: c.customer_id,
+     if (!cErr && cData && cData.length > 0) {
+  const localCusts = await dbGetAll("customers");
+  const localMap = new Map(localCusts.map(c => [c.CustomerID, c]));
+
+  const txC = db.transaction("customers", "readwrite");
+  const cStore = txC.objectStore("customers");
+  cData.forEach(c => {
+    const local = localMap.get(c.customer_id);
+    if (local && local._syncStatus === "pending_upload") return; // <-- ADD THIS
+
+    cStore.put({
+      CustomerID: c.customer_id,
             FullName: c.full_name,
             Phone: c.phone || "",
             DefaultAddress: c.default_address || "",
@@ -5487,16 +5517,26 @@ async function fetchFullTablePaged(tableName) {
   }
 
   async function markAllAsSynced(storeName, items) {
-    const tx = db.transaction(storeName, "readwrite");
-    const store = tx.objectStore(storeName);
-    for (let item of items) {
-      item._syncStatus = "synced";
-      store.put(item);
-    }
-    return new Promise((resolve) => {
-      tx.oncomplete = () => resolve(true);
-    });
+  const keyField = storeName === "products" ? "ProductID" : (storeName === "orders" ? "SalesID" : "CustomerID");
+  const tx = db.transaction(storeName, "readwrite");
+  const store = tx.objectStore(storeName);
+
+  for (let item of items) {
+    const req = store.get(item[keyField]);
+    req.onsuccess = () => {
+      const current = req.result;
+      // Only mark synced if no newer edit occurred while uploading
+      if (current && current.LastModified === item.LastModified) {
+        current._syncStatus = "synced";
+        store.put(current);
+      }
+    };
   }
+
+  return new Promise((resolve) => {
+    tx.oncomplete = () => resolve(true);
+  });
+}
 
   function setAnalyticsPeriod(period, el) {
     activeAnalyticsPeriod = period;
