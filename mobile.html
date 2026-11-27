@@ -784,6 +784,106 @@
     </div>
   </div>
 
+  <!-- Edit Order Modal -->
+  <div id="editOrderModal" class="modal-overlay">
+    <div class="modal-card" style="max-height: 92vh;">
+      <div class="modal-header">
+        <h3 id="eoModalTitle">✏️ Edit Order</h3>
+        <button class="close-btn" onclick="closeModal('editOrderModal')">&times;</button>
+      </div>
+
+      <input type="hidden" id="eoSalesId">
+      <input type="hidden" id="eoCustId">
+
+      <div style="display: flex; gap: 6px;">
+        <div style="flex: 1.2;">
+          <label>Customer Name *:</label>
+          <input type="text" id="eoCustName">
+        </div>
+        <div style="flex: 1;">
+          <label>Phone:</label>
+          <input type="tel" id="eoPhone">
+        </div>
+      </div>
+
+      <div style="display: flex; gap: 6px;">
+        <div style="flex: 1;">
+          <label>Courier:</label>
+          <select id="eoDeliverySelect"></select>
+        </div>
+        <div style="flex: 1;">
+          <label>Township / City:</label>
+          <input type="text" id="eoTownship">
+        </div>
+      </div>
+
+      <label>Delivery Address:</label>
+      <input type="text" id="eoAddress">
+
+      <!-- Quick Add Item Search -->
+      <div style="margin-top: 8px; background: #fff8f2; border: 1px solid var(--primary-border); padding: 8px; border-radius: 6px;">
+        <label style="margin: 0 0 4px 0; color: var(--primary);">➕ Add Item to Order:</label>
+        <input type="text" id="eoItemSearch" placeholder="🔍 Search SKU, name, color..." oninput="filterMobileEditOrderCatalog()">
+        <div id="eoQuickAddList" style="display: none; max-height: 130px; overflow-y: auto; background: #fff; border: 1px solid #ddd; border-radius: 4px; margin-top: 4px;"></div>
+      </div>
+
+      <label style="margin-top: 8px;">Ordered Items:</label>
+      <table class="cart-table">
+        <tbody id="eoItemsBody"></tbody>
+      </table>
+
+      <!-- Discount -->
+      <div style="background: #fff3eb; padding: 8px; border-radius: 6px; margin-top: 8px; border: 1px solid var(--primary-border);">
+        <label style="margin-top: 0;">Discount:</label>
+        <div style="display: flex; gap: 6px;">
+          <select id="eoDiscountType" onchange="renderMobileEditOrderTotals()" style="flex: 1;">
+            <option value="none">None</option>
+            <option value="flat">Flat Cash (MMK)</option>
+            <option value="percentage">Percentage (%)</option>
+          </select>
+          <input type="number" id="eoDiscountVal" placeholder="Amount / %" style="flex: 1;" oninput="renderMobileEditOrderTotals()">
+        </div>
+      </div>
+
+      <div style="display: flex; gap: 6px; margin-top: 6px;">
+        <div style="flex: 1;">
+          <label>Payment:</label>
+          <select id="eoPaymentSelect"></select>
+        </div>
+        <div style="flex: 1;">
+          <label>Paid Status:</label>
+          <select id="eoPaidStatus">
+            <option value="Paid">Paid</option>
+            <option value="Unpaid">Unpaid</option>
+          </select>
+        </div>
+        <div style="flex: 1;">
+          <label>Order Status:</label>
+          <select id="eoStatus">
+            <option value="Confirmed">Confirmed</option>
+            <option value="Pending">Pending</option>
+            <option value="Shipped">Shipped</option>
+            <option value="Delivered">Delivered</option>
+            <option value="Cancelled">Cancelled</option>
+          </select>
+        </div>
+      </div>
+
+      <label>Order Remark:</label>
+      <input type="text" id="eoRemark" placeholder="Delivery notes...">
+
+      <div style="margin-top: 8px; font-size: 13px; font-weight: bold; display: flex; justify-content: space-between; border-top: 1px dashed #ccc; padding-top: 6px;">
+        <span>Updated Net Total:</span>
+        <span style="color: var(--primary);" id="eoNetTotalDisplay">0 MMK</span>
+      </div>
+
+      <div style="display: flex; gap: 6px; margin-top: 14px;">
+        <button class="btn btn-primary" style="flex: 1;" onclick="saveMobileEditedOrder()">💾 Save Changes</button>
+        <button class="btn" style="background: #ccc;" onclick="closeModal('editOrderModal')">Cancel</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Printable Receipt Slip (Hidden Offscreen) -->
   <!-- Order Voucher Modal (Desktop Port) -->
   <div id="voucherModal" class="modal-overlay">
@@ -1038,21 +1138,29 @@
         }
       })
         .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, payload => {
-          if (payload.new && db) {
-            const o = payload.new;
-            const rec = {
-              SalesID: o.sales_id, Date: o.date, CustomerID: o.customer_id, CustomerName: o.customer_name,
-              Phone: o.phone, DeliveryName: o.delivery_name, DeliveryAddress: o.delivery_address,
-              TownshipCity: o.township_city, ItemList: o.item_list, Subtotal: o.subtotal,
-              DiscountType: o.discount_type, DiscountAmount: o.discount_amount, TotalAmount: o.total_amount,
-              PaymentType: o.payment_type, PaidStatus: o.paid_status, Status: o.status,
-              Remark: o.remark, LastModified: o.last_modified, _syncStatus: "synced"
-            };
-            const tx = db.transaction("orders", "readwrite");
-            tx.objectStore("orders").put(rec);
-            tx.oncomplete = () => { renderOrdersTable(); renderAnalytics(); };
-          }
-        })
+  if (payload.new && db) {
+    const tx = db.transaction("orders", "readwrite");
+    const store = tx.objectStore("orders");
+
+    const req = store.get(payload.new.sales_id);
+    req.onsuccess = () => {
+      const local = req.result;
+      if (local && local._syncStatus === "pending_upload") return;
+
+      const o = payload.new;
+      store.put({
+        SalesID: o.sales_id, Date: o.date, CustomerID: o.customer_id, CustomerName: o.customer_name,
+        Phone: o.phone, DeliveryName: o.delivery_name, DeliveryAddress: o.delivery_address,
+        TownshipCity: o.township_city, ItemList: o.item_list, Subtotal: o.subtotal,
+        DiscountType: o.discount_type, DiscountAmount: o.discount_amount, TotalAmount: o.total_amount,
+        PaymentType: o.payment_type, PaidStatus: o.paid_status, Status: o.status,
+        Remark: o.remark, LastModified: o.last_modified, _syncStatus: "synced"
+      });
+    };
+
+    tx.oncomplete = () => { renderOrdersTable(); renderAnalytics(); };
+  }
+})
         .on("postgres_changes", { event: "*", schema: "public", table: "store_settings" }, payload => {
           if (payload.new && db) {
             appSettings[payload.new.key] = payload.new.value;
@@ -1352,12 +1460,26 @@
 
         if (uP.length > 0) {
           const payload = uP.map(p => ({
-            product_id: p.ProductID, item_code: p.ItemCode || "", name_mm: p.Name_MM,
-            sex: p.Sex, type: p.Type, length: p.Length, size: String(p.Size),
-            color_pattern: p.ColorPattern, remark: p.Remark, stock: Number(p.Stock) || 0,
-            selling_price: Number(p.SellingPrice) || 0, wholesale_price: Number(p.WholesalePrice) || 0,
-            total_capital: Number(p.TotalCapital) || 0, last_modified: p.LastModified || new Date().toISOString()
-          }));
+  product_id: p.ProductID,
+  item_code: p.ItemCode || "",
+  name_mm: p.Name_MM,
+  sex: p.Sex,
+  type: p.Type,
+  length: p.Length,
+  size: String(p.Size),
+  color_pattern: p.ColorPattern,
+  remark: p.Remark,
+  stock: Number(p.Stock) || 0,
+  buying_yuan: Number(p.BuyingYuan) || 0,
+  supplier_pct: Number(p.SupplierPct) || 0,
+  yuan_rate: Number(p.YuanRate) || 620,
+  cargo_fee: Number(p.CargoFee) || 2500,
+  total_capital: Number(p.TotalCapital) || 0,
+  normal_price: Number(p.NormalPrice) || 0,
+  selling_price: Number(p.SellingPrice) || 0,
+  wholesale_price: Number(p.WholesalePrice) || 0,
+  last_modified: p.LastModified || new Date().toISOString()
+}));
           const { error } = await supabaseClient.from("products").upsert(payload);
           if (!error) await markSynced("products", uP);
         }
@@ -1397,11 +1519,23 @@
     }
 
     async function markSynced(storeName, items) {
-      const tx = db.transaction(storeName, "readwrite");
-      const store = tx.objectStore(storeName);
-      items.forEach(i => { i._syncStatus = "synced"; store.put(i); });
-      return new Promise(r => { tx.oncomplete = r; });
-    }
+  const keyField = storeName === "products" ? "ProductID" : (storeName === "orders" ? "SalesID" : "CustomerID");
+  const tx = db.transaction(storeName, "readwrite");
+  const store = tx.objectStore(storeName);
+
+  for (let item of items) {
+    const req = store.get(item[keyField]);
+    req.onsuccess = () => {
+      const current = req.result;
+      if (current && current.LastModified === item.LastModified) {
+        current._syncStatus = "synced";
+        store.put(current);
+      }
+    };
+  }
+
+  return new Promise(r => { tx.oncomplete = r; });
+}
 
     // -------------------------------------------------------------------------
     // SINGLE GAS URL SETUP & HYDRATION
@@ -2351,15 +2485,16 @@
             <div style="font-size:11px; color:#666;">${(o.ItemList || []).map(i => `${i.Name_MM} x${i.Quantity}`).join(', ')}</div>
             <div style="font-size:13px; font-weight:bold; color:var(--primary); margin-top:4px;">${Number(o.TotalAmount).toLocaleString()} MMK</div>
             
-            <div style="display:flex; gap:6px; margin-top:8px;">
-              <select onchange="quickUpdatePaid('${o.SalesID}', this.value)" style="font-size:11px; padding:4px;">
-                ${!curStatus ? `<option value="" selected>-- Not Set --</option>` : ''}
-                <option value="Paid" ${curStatus === 'Paid' ? 'selected' : ''}>Paid</option>
-                <option value="Unpaid" ${curStatus === 'Unpaid' ? 'selected' : ''}>Unpaid</option>
-              </select>
-              <button class="btn btn-success btn-sm" onclick='openOrderVoucherModal("${o.SalesID}")'>📸 Voucher</button>
-              <button class="btn btn-secondary btn-sm" onclick="printReceiptMobile('${o.SalesID}')">🖨️ Slip</button>
-            </div>
+            <div style="display:flex; gap:6px; margin-top:8px; flex-wrap:wrap;">
+  <select onchange="quickUpdatePaid('${o.SalesID}', this.value)" style="font-size:11px; padding:4px; flex:1;">
+    ${!curStatus ? `<option value="" selected>-- Not Set --</option>` : ''}
+    <option value="Paid" ${curStatus === 'Paid' ? 'selected' : ''}>Paid</option>
+    <option value="Unpaid" ${curStatus === 'Unpaid' ? 'selected' : ''}>Unpaid</option>
+  </select>
+  <button class="btn btn-warning btn-sm" onclick='openMobileEditOrderModal("${o.SalesID}")'>✏️ Edit</button>
+  <button class="btn btn-success btn-sm" onclick='openOrderVoucherModal("${o.SalesID}")'>📸 Voucher</button>
+  <button class="btn btn-secondary btn-sm" onclick="printReceiptMobile('${o.SalesID}')">🖨️ Slip</button>
+</div>
           </div>
         `;
       }).join('');
@@ -2377,6 +2512,260 @@
         pushPendingToSupabase();
       }
     }
+
+    let mobileEditingOrderOriginal = null;
+let mobileEditingOrderItems = [];
+
+async function openMobileEditOrderModal(salesId) {
+  const orders = await dbGetAll("orders");
+  const o = orders.find(x => x.SalesID === salesId);
+  if (!o) return;
+
+  mobileEditingOrderOriginal = JSON.parse(JSON.stringify(o));
+  mobileEditingOrderItems = JSON.parse(JSON.stringify(o.ItemList || []));
+
+  document.getElementById("eoModalTitle").innerText = `✏️ Edit #${o.SalesID}`;
+  document.getElementById("eoSalesId").value = o.SalesID;
+  document.getElementById("eoCustId").value = o.CustomerID || "";
+  document.getElementById("eoCustName").value = o.CustomerName || "";
+  document.getElementById("eoPhone").value = o.Phone || "";
+  document.getElementById("eoTownship").value = o.TownshipCity || "";
+  document.getElementById("eoAddress").value = o.DeliveryAddress || "";
+  document.getElementById("eoRemark").value = o.Remark || "";
+
+  // Populate dropdowns from appSettings
+  const delSelect = document.getElementById("eoDeliverySelect");
+  const couriers = [...(appSettings.DeliveryServices || ["Royal", "Wepots", "Ninja Van", "Safe", "self"])];
+  if (o.DeliveryName && !couriers.includes(o.DeliveryName)) couriers.push(o.DeliveryName);
+  delSelect.innerHTML = couriers.map(d => `<option value="${d}" ${d === o.DeliveryName ? "selected" : ""}>${d}</option>`).join("");
+
+  const paySelect = document.getElementById("eoPaymentSelect");
+  const methods = [...(appSettings.PaymentMethods || ["KPay", "WavePay", "COD", "AYA Pay"])];
+  if (o.PaymentType && !methods.includes(o.PaymentType)) methods.push(o.PaymentType);
+  paySelect.innerHTML = methods.map(p => `<option value="${p}" ${p === o.PaymentType ? "selected" : ""}>${p}</option>`).join("");
+
+  const paidVal = o.PaidStatus ? String(o.PaidStatus).trim() : "";
+  const eoPaid = document.getElementById("eoPaidStatus");
+  eoPaid.innerHTML = `
+    ${!paidVal ? `<option value="" selected>-- Not Set --</option>` : ''}
+    <option value="Paid" ${paidVal.toLowerCase() === "paid" ? "selected" : ""}>Paid</option>
+    <option value="Unpaid" ${paidVal.toLowerCase() === "unpaid" ? "selected" : ""}>Unpaid</option>
+  `;
+
+  document.getElementById("eoStatus").value = o.Status || "Confirmed";
+  document.getElementById("eoDiscountType").value = o.DiscountType || "none";
+  if (o.DiscountType === "percentage" && o.Subtotal > 0) {
+  document.getElementById("eoDiscountVal").value = Math.round((Number(o.DiscountAmount) / Number(o.Subtotal)) * 100) || "";
+} else {
+  document.getElementById("eoDiscountVal").value = o.DiscountAmount || "";
+}
+  document.getElementById("eoItemSearch").value = "";
+  document.getElementById("eoQuickAddList").style.display = "none";
+
+  renderMobileEditOrderItems();
+  document.getElementById("editOrderModal").style.display = "flex";
+}
+
+async function filterMobileEditOrderCatalog() {
+  const query = document.getElementById("eoItemSearch").value.toLowerCase().trim();
+  const box = document.getElementById("eoQuickAddList");
+  if (!query) {
+    box.style.display = "none";
+    return;
+  }
+
+  const products = await dbGetAll("products");
+  const matches = products.filter(p =>
+    (Number(p.Stock) || 0) > 0 &&
+    `${p.ProductID} ${p.Name_MM} ${p.ColorPattern} ${p.Size}`.toLowerCase().includes(query)
+  ).slice(0, 8);
+
+  if (matches.length === 0) {
+    box.innerHTML = `<div style="padding:6px; font-size:11px; color:#888; text-align:center;">No matching in-stock items.</div>`;
+  } else {
+    box.innerHTML = matches.map(p => `
+      <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 8px; border-bottom:1px solid #eee; font-size:11px;">
+        <div><b>${p.Name_MM}</b> (${p.Size}|${p.ColorPattern})<br><span style="color:#666;">${Number(p.SellingPrice).toLocaleString()} K • ${p.Stock} left</span></div>
+        <button class="btn btn-primary btn-sm" onclick="addMobileEditOrderItem('${p.ProductID}')">➕</button>
+      </div>
+    `).join("");
+  }
+  box.style.display = "block";
+}
+
+async function addMobileEditOrderItem(productId) {
+  const products = await dbGetAll("products");
+  const p = products.find(x => x.ProductID === productId);
+  if (!p) return;
+
+  const existing = mobileEditingOrderItems.find(x => x.ProductID === productId);
+  if (existing) {
+    existing.Quantity++;
+    existing.Subtotal = existing.Quantity * existing.UnitPrice;
+  } else {
+    mobileEditingOrderItems.push({
+      ProductID: p.ProductID,
+      Name_MM: p.Name_MM,
+      Size: p.Size,
+      ColorPattern: p.ColorPattern,
+      UnitPrice: Number(p.SellingPrice) || 0,
+      Quantity: 1,
+      Subtotal: Number(p.SellingPrice) || 0
+    });
+  }
+
+  document.getElementById("eoItemSearch").value = "";
+  document.getElementById("eoQuickAddList").style.display = "none";
+  renderMobileEditOrderItems();
+}
+
+function updateMobileEditOrderQty(productId, delta) {
+  const item = mobileEditingOrderItems.find(x => x.ProductID === productId);
+  if (!item) return;
+  item.Quantity += delta;
+  if (item.Quantity <= 0) {
+    mobileEditingOrderItems = mobileEditingOrderItems.filter(x => x.ProductID !== productId);
+  } else {
+    item.Subtotal = item.Quantity * item.UnitPrice;
+  }
+  renderMobileEditOrderItems();
+}
+
+function renderMobileEditOrderItems() {
+  const tbody = document.getElementById("eoItemsBody");
+  if (mobileEditingOrderItems.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="3" style="text-align:center; color:red; padding:8px;">No items in order. Add items above.</td></tr>`;
+  } else {
+    tbody.innerHTML = mobileEditingOrderItems.map(item => `
+      <tr>
+        <td><b>${item.Name_MM}</b> (${item.Size})</td>
+        <td style="text-align:center; white-space:nowrap;">
+          <button class="cart-qty-btn" onclick="updateMobileEditOrderQty('${item.ProductID}', -1)">-</button>
+          <b style="padding:0 4px;">${item.Quantity}</b>
+          <button class="cart-qty-btn" onclick="updateMobileEditOrderQty('${item.ProductID}', 1)">+</button>
+        </td>
+        <td style="text-align:right; font-weight:bold;">${Number(item.Subtotal).toLocaleString()}</td>
+      </tr>
+    `).join("");
+  }
+  renderMobileEditOrderTotals();
+}
+
+function renderMobileEditOrderTotals() {
+  const subtotal = mobileEditingOrderItems.reduce((sum, i) => sum + i.Subtotal, 0);
+  const discType = document.getElementById("eoDiscountType").value;
+  const discVal = parseFloat(document.getElementById("eoDiscountVal").value) || 0;
+  let discAmount = 0;
+
+  if (discType === "flat") discAmount = Math.min(subtotal, discVal);
+  else if (discType === "percentage") discAmount = Math.round(subtotal * (discVal / 100));
+
+  const net = Math.max(0, subtotal - discAmount);
+  document.getElementById("eoNetTotalDisplay").innerText = `${net.toLocaleString()} MMK`;
+}
+
+async function saveMobileEditedOrder() {
+  const name = document.getElementById("eoCustName").value.trim();
+  if (!name) return alert("Customer Name is required.");
+
+  const subtotal = mobileEditingOrderItems.reduce((sum, i) => sum + i.Subtotal, 0);
+  const discType = document.getElementById("eoDiscountType").value;
+  const discVal = parseFloat(document.getElementById("eoDiscountVal").value) || 0;
+  let discAmount = 0;
+  if (discType === "flat") discAmount = Math.min(subtotal, discVal);
+  else if (discType === "percentage") discAmount = Math.round(subtotal * (discVal / 100));
+  const netTotal = Math.max(0, subtotal - discAmount);
+
+  const oldStatus = mobileEditingOrderOriginal.Status;
+  const newStatus = document.getElementById("eoStatus").value;
+  const timestamp = new Date().toISOString();
+
+  const updatedOrder = {
+    ...mobileEditingOrderOriginal,
+    CustomerName: name,
+    Phone: document.getElementById("eoPhone").value.trim(),
+    DeliveryName: document.getElementById("eoDeliverySelect").value,
+    TownshipCity: document.getElementById("eoTownship").value.trim(),
+    DeliveryAddress: document.getElementById("eoAddress").value.trim(),
+    PaymentType: document.getElementById("eoPaymentSelect").value,
+    PaidStatus: document.getElementById("eoPaidStatus").value,
+    Status: newStatus,
+    Remark: document.getElementById("eoRemark").value.trim(),
+    ItemList: mobileEditingOrderItems,
+    Subtotal: subtotal,
+    DiscountType: discType,
+    DiscountAmount: discAmount,
+    TotalAmount: netTotal,
+    LastModified: timestamp,
+    _syncStatus: "pending_upload"
+  };
+
+  const tx = db.transaction(["orders", "products"], "readwrite");
+  const orderStore = tx.objectStore("orders");
+  const prodStore = tx.objectStore("products");
+
+  // Reconcile inventory stock deltas
+  if (oldStatus !== "Cancelled" && newStatus !== "Cancelled") {
+    const oldMap = new Map((mobileEditingOrderOriginal.ItemList || []).map(i => [i.ProductID, Number(i.Quantity) || 0]));
+    const newMap = new Map(mobileEditingOrderItems.map(i => [i.ProductID, Number(i.Quantity) || 0]));
+    const allIds = new Set([...oldMap.keys(), ...newMap.keys()]);
+
+    for (let pid of allIds) {
+      const diff = (newMap.get(pid) || 0) - (oldMap.get(pid) || 0);
+      if (diff !== 0) {
+        const req = prodStore.get(pid);
+        req.onsuccess = () => {
+          const p = req.result;
+          if (p) {
+            p.Stock = Math.max(0, (Number(p.Stock) || 0) - diff);
+            p.LastModified = timestamp;
+            p._syncStatus = "pending_upload";
+            prodStore.put(p);
+          }
+        };
+      }
+    }
+  } else if (oldStatus === "Cancelled" && newStatus !== "Cancelled") {
+    for (let item of mobileEditingOrderItems) {
+      const req = prodStore.get(item.ProductID);
+      req.onsuccess = () => {
+        const p = req.result;
+        if (p) {
+          p.Stock = Math.max(0, (Number(p.Stock) || 0) - Number(item.Quantity));
+          p.LastModified = timestamp;
+          p._syncStatus = "pending_upload";
+          prodStore.put(p);
+        }
+      };
+    }
+  } else if (oldStatus !== "Cancelled" && newStatus === "Cancelled") {
+    for (let item of (mobileEditingOrderOriginal.ItemList || [])) {
+      const req = prodStore.get(item.ProductID);
+      req.onsuccess = () => {
+        const p = req.result;
+        if (p) {
+          p.Stock = (Number(p.Stock) || 0) + Number(item.Quantity);
+          p.LastModified = timestamp;
+          p._syncStatus = "pending_upload";
+          prodStore.put(p);
+        }
+      };
+    }
+  }
+
+  orderStore.put(updatedOrder);
+
+  tx.oncomplete = () => {
+    closeModal("editOrderModal");
+    renderOrdersTable();
+    renderInventoryTable();
+    renderPosCatalog();
+    renderAnalytics();
+    updateBadge();
+    pushPendingToSupabase();
+    alert("✅ Order updated!");
+  };
+}
 
     async function openOrderVoucherModal(salesId) {
       const orders = await dbGetAll("orders");
