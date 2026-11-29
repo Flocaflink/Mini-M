@@ -2578,7 +2578,7 @@ async function filterMobileEditOrderCatalog() {
   const matches = products.filter(p =>
     (Number(p.Stock) || 0) > 0 &&
     `${p.ProductID} ${p.Name_MM} ${p.ColorPattern} ${p.Size}`.toLowerCase().includes(query)
-  ).slice(0, 8);
+  );
 
   if (matches.length === 0) {
     box.innerHTML = `<div style="padding:6px; font-size:11px; color:#888; text-align:center;">No matching in-stock items.</div>`;
