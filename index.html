@@ -13,6 +13,14 @@
 
   <!-- Supabase JS Client SDK -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <meta name="theme-color" content="#e65c00">
+  <link rel="manifest" href="manifest.json">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Mini-M POS">
+  <link rel="apple-touch-icon" href="logo.png">
+  <script src="core.js?v=1"></script>
+
 
   <style>
     :root {
@@ -644,7 +652,7 @@
           <div>
             <label>Paid Status:</label>
             <select id="orderPaidStatus">
-              <option value="Paid">paid</option>
+              <option value="Paid">Paid</option>
               <option value="Unpaid" selected>Unpaid</option>
             </select>
           </div>
@@ -1253,7 +1261,7 @@
       <div>
         <label>Paid Status:</label>
         <select id="eoPaidStatus">
-          <option value="Paid">paid</option>
+          <option value="Paid">Paid</option>
           <option value="Unpaid">Unpaid</option>
         </select>
       </div>
@@ -1601,23 +1609,18 @@
 </div>
 
 <script>
-  let db;
-  const DB_NAME = "BabyStoreOwnerDB";
-  const DB_VERSION = 5;
+  // Shared engine state bridged from core.js
+  let db = null;
+  let appSettings = { ...Core.DEFAULT_SETTINGS };
+  let supabaseClient = null;
+  let isAutoBackupSkipped = false;
+  let autoBackupSkipReason = "";
 
-  let appSettings = {
-    RegularProfitMargin: 33,
-    WholesaleProfitMargin: 15,
-    DefaultYuanRate: 620,
-    DefaultCargoFee: 2500,
-    DefaultSupplierPct: 3,
-    ProductTypes: ["Dress", "Pant", "Top", "T shirt", "Shirt", "Cap", "Set", "Boiler", "Romper", "Accessories"],
-    ProductSizes: ["73", "80", "90", "100", "110", "120", "130", "140", "150"],
-    ProductColors: ["ပန်း", "ဝါ", "ပြာ", "ခဲ", "ဖြူ", "နီ", "စိမ်း", "နက်", "လိမ္မော်", "ခရမ်း", "ကြား", "ပွင့်"],
-    PaymentMethods: ["KPay", "WavePay", "COD", "AYA Pay"],
-    DeliveryServices: ["Royal", "Wepots", "Ninja Van", "Safe", "self"],
-    PaidStatuses: ["paid", "Unpaid"]
-  };
+  const KEY_SB_URL = Core.KEYS.SB_URL;
+  const KEY_SB_KEY = Core.KEYS.SB_KEY;
+  const KEY_SB_LAST_SYNC = Core.KEYS.SB_LAST_SYNC;
+  const KEY_LAST_DAILY_BACKUP = Core.KEYS.LAST_DAILY_BACKUP;
+  const KEY_KNOWN_CLOUD_COUNTS = Core.KEYS.KNOWN_CLOUD_COUNTS;
 
   let currentCart = [];
   let activeSex = "All";
@@ -1633,429 +1636,70 @@
   let isEditMode = false;
   let isBulkEditMode = false;
   let bulkExistingStockMap = new Map();
-  
+
   let editingOrderOriginal = null;
   let editingOrderItems = [];
   let currentModalCustomer = null;
   let activeAnalyticsPeriod = "today";
 
-  let isAutoBackupSkipped = false;
-  let autoBackupSkipReason = "";
-  const KEY_LAST_DAILY_BACKUP = "babystore_last_daily_backup_date";
-  const KEY_KNOWN_CLOUD_COUNTS = "babystore_known_cloud_counts";
-
-  // Clean record helper defined early to prevent hoisting errors
-  function cleanRecordForSync(record) {
-    if (!record || typeof record !== "object") return {};
-    const copy = { ...record };
-    delete copy._syncStatus;
-    return copy;
-  }
-
-  function initDatabase() {
-    return new Promise((resolve, reject) => {
-      const request = indexedDB.open(DB_NAME, DB_VERSION);
-
-      request.onupgradeneeded = (e) => {
-        const d = e.target.result;
-        
-        if (!d.objectStoreNames.contains("products")) {
-          const pStore = d.createObjectStore("products", { keyPath: "ProductID" });
-          pStore.createIndex("ItemCode", "ItemCode", { unique: false });
-          pStore.createIndex("Type", "Type", { unique: false });
-          pStore.createIndex("Sex", "Sex", { unique: false });
-          pStore.createIndex("Size", "Size", { unique: false });
-        }
-        
-        if (!d.objectStoreNames.contains("orders")) {
-          const oStore = d.createObjectStore("orders", { keyPath: "SalesID" });
-          oStore.createIndex("CustomerID", "CustomerID", { unique: false });
-          oStore.createIndex("Phone", "Phone", { unique: false });
-          oStore.createIndex("Status", "Status", { unique: false });
-        }
-
-        if (!d.objectStoreNames.contains("customers")) {
-          const cStore = d.createObjectStore("customers", { keyPath: "CustomerID" });
-          cStore.createIndex("FullName", "FullName", { unique: false });
-          cStore.createIndex("Phone", "Phone", { unique: false });
-        }
-
-        if (!d.objectStoreNames.contains("settings")) {
-          d.createObjectStore("settings", { keyPath: "key" });
-        }
-      };
-
-      request.onsuccess = (e) => {
-        db = e.target.result;
-        resolve(db);
-      };
-      request.onerror = (e) => reject("IndexedDB Error: " + e.target.error);
-    });
-  }
-
-  // ===========================================================================
-  // SUPABASE REALTIME & DELTA ENGINE
-  // ===========================================================================
-  let supabaseClient = null;
-  let isSyncingToSupabase = false;
-
-  const KEY_SB_URL = "babystore_supabase_url";
-  const KEY_SB_KEY = "babystore_supabase_key";
-  const KEY_SB_LAST_SYNC = "babystore_last_sb_sync";
+  const cleanRecordForSync = (r) => Core.cleanRecordForSync(r);
+  const dbGetAll = (s) => Core.dbGetAll(s);
+  const dbPut = (s, r) => Core.dbPut(s, r);
+  const roundUpToThousand = (n) => Core.roundUpToThousand(n);
+  const cleanColorCode = (c) => Core.cleanColorCode(c);
+  const generateTimestampId = (p) => Core.generateTimestampId(p);
+  const generateNextSalesId = async () => Core.generateNextSalesId();
+  const generateNextItemCode = async () => Core.generateNextItemCode();
+  const generateNextCustomerId = async () => Core.generateNextCustomerId();
+  const getGasEndpointUrl = () => Core.getGasEndpointUrl();
+  const pushPendingToSupabase = () => Core.pushPendingToSupabase();
+  const pushSettingsToSupabase = () => Core.pushSettingsToSupabase();
+  const smartMergeCollection = (s, k, c) => Core.smartMergeCollection(s, k, c);
+  const markAllAsSynced = (s, items) => Core.markAllAsSynced(s, items);
 
   function initSupabaseClient() {
-    const rawUrl = localStorage.getItem(KEY_SB_URL);
-    const rawKey = localStorage.getItem(KEY_SB_KEY);
-    const badge = document.getElementById("supabaseStatusBadge");
-
-    const sbUrl = (rawUrl || "").trim().replace(/^["']|["']$/g, "").trim();
-    const sbKey = (rawKey || "").trim().replace(/^["']|["']$/g, "").trim();
-
-    if (!sbUrl || !sbKey || typeof supabase === 'undefined') {
-      if (badge) {
-        badge.style.background = "#e2e8f0";
-        badge.style.color = "#475569";
-        badge.innerText = "⚡ Deltabase: Not Configured";
-      }
-      return;
-    }
-
-    try {
-      supabaseClient = supabase.createClient(sbUrl, sbKey, {
-  auth: {
-    persistSession: false,
-    autoRefreshToken: false,
-    detectSessionInUrl: false
-  },
-  global: {
-    headers: {
-      apikey: sbKey,
-      Authorization: `Bearer ${sbKey}`
-    }
-  }
-});
-
-      if (badge) {
-        badge.style.background = "#d4edda";
-        badge.style.color = "#155724";
-        badge.innerText = "⚡ Deltabase: Online";
-      }
-
-      setupSupabaseRealtime();
-      pullSupabaseDeltas(false);
-      pushPendingToSupabase();
-
-      window.addEventListener("online", () => {
-        if (badge) {
-          badge.style.background = "#d4edda";
-          badge.style.color = "#155724";
-          badge.innerText = "⚡ Deltabase: Online";
-        }
-        pushPendingToSupabase();
-        pullSupabaseDeltas(false);
-      });
-
-      window.addEventListener("offline", () => {
-        if (badge) {
-          badge.style.background = "#fff3cd";
-          badge.style.color = "#856404";
-          badge.innerText = "⚡ Deltabase: Working Offline";
-        }
-      });
-
-      window.addEventListener("focus", () => {
-        if (navigator.onLine) pullSupabaseDeltas(false);
-      });
-
-      // 300-second heartbeat delta sync
-      setInterval(async () => {
-        if (navigator.onLine) {
-          await pushPendingToSupabase();
-          await pullSupabaseDeltas(false);
-        }
-      }, 300000);
-
-    } catch (err) {
-      console.error("Supabase init error:", err);
-      if (badge) {
-        badge.style.background = "#f8d7da";
-        badge.style.color = "#721c24";
-        badge.innerText = "⚡ Deltabase: Error";
-      }
-    }
+    supabaseClient = Core.initSupabaseClient();
+    return supabaseClient;
   }
 
   async function testSupabaseConnection() {
-    const url = document.getElementById("cfgSupabaseUrl")?.value.trim() || localStorage.getItem(KEY_SB_URL);
-    const key = document.getElementById("cfgSupabaseKey")?.value.trim() || localStorage.getItem(KEY_SB_KEY);
+    const url = document.getElementById("cfgSupabaseUrl")?.value.trim();
+    const key = document.getElementById("cfgSupabaseKey")?.value.trim();
     const statusMsg = document.getElementById("cfgGasStatusMsg");
-
-    if (!url || !key) {
-      if (statusMsg) statusMsg.innerHTML = `<span style="color:red;">⚠️ Please enter both Supabase URL and Key first.</span>`;
-      return;
-    }
-
     if (statusMsg) statusMsg.innerHTML = "⏳ Testing Supabase connection...";
     try {
-      const client = supabase.createClient(url, key);
-      const { data, error } = await client.from("products").select("product_id").limit(1);
-      if (error) throw error;
+      await Core.testSupabaseConnection(url, key);
       if (statusMsg) statusMsg.innerHTML = `<span style="color:green;">✅ Supabase connection successful!</span>`;
     } catch (err) {
       if (statusMsg) statusMsg.innerHTML = `<span style="color:red;">❌ Supabase failed: ${err.message}</span>`;
     }
   }
 
-  function setupSupabaseRealtime() {
-    if (!supabaseClient) return;
-
-    supabaseClient
-      .channel("babystore-realtime-changes")
-      .on("postgres_changes", { event: "*", schema: "public", table: "products" }, payload => {
-        if (payload.new && db) {
-          const tx = db.transaction("products", "readwrite");
-          const store = tx.objectStore("products");
-          
-          // Read local state before overwriting
-          const req = store.get(payload.new.product_id);
-          req.onsuccess = () => {
-            const local = req.result;
-            // Safety Lock: Do not overwrite if local edits haven't uploaded yet
-            if (local && local._syncStatus === "pending_upload") return; 
-
-            const p = payload.new;
-            store.put({
-              ProductID: p.product_id, ItemCode: p.item_code, Name_MM: p.name_mm,
-              Sex: p.sex, Type: p.type, Length: p.length, Size: p.size,
-              ColorPattern: p.color_pattern, Remark: p.remark, Stock: p.stock,
-              SellingPrice: p.selling_price, WholesalePrice: p.wholesale_price,
-              TotalCapital: p.total_capital, LastModified: p.last_modified, _syncStatus: "synced",
-              BuyingYuan: p.buying_yuan, SupplierPct: p.supplier_pct, YuanRate: p.yuan_rate,
-              CargoFee: p.cargo_fee, NormalPrice: p.normal_price
-            });
-          };
-          
-          tx.oncomplete = () => { 
-            renderPosCatalog(); 
-            renderInventoryTable(); 
-            renderAnalyticsDashboard();
-          };
-        }
-      })
-
-      .on("postgres_changes", { event: "*", schema: "public", table: "store_settings" }, payload => {
-        if (payload.new && db) {
-          const { key, value } = payload.new;
-          appSettings[key] = value;
-
-          const tx = db.transaction("settings", "readwrite");
-          tx.objectStore("settings").put({ key, value, _syncStatus: "synced" });
-          tx.oncomplete = () => {
-            applyDynamicSettingsToUI();
-            renderPosCatalog();
-          };
-        }
-      })
-
-      .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, payload => {
-  if (payload.new && db) {
-    const tx = db.transaction("orders", "readwrite");
-    const store = tx.objectStore("orders");
-
-    const req = store.get(payload.new.sales_id);
-    req.onsuccess = () => {
-      const local = req.result;
-      if (local && local._syncStatus === "pending_upload") return; // <-- ADD THIS
-
-      const o = payload.new;
-      store.put({
-        SalesID: o.sales_id,
-        Date: o.date,
-        CustomerID: o.customer_id,
-        CustomerName: o.customer_name,
-        Phone: o.phone,
-        DeliveryName: o.delivery_name,
-        DeliveryAddress: o.delivery_address,
-        TownshipCity: o.township_city,
-        ItemList: o.item_list,
-        Subtotal: o.subtotal,
-        DiscountType: o.discount_type,
-        DiscountAmount: o.discount_amount,
-        DiscountLabel: o.discount_label,
-        TotalAmount: o.total_amount,
-        PaymentType: o.payment_type,
-        PaidStatus: o.paid_status,
-        Status: o.status,
-        Remark: o.remark,
-        LastModified: o.last_modified,
-        _syncStatus: "synced"
-      });
-    };
-
-    tx.oncomplete = () => {
-      renderOrdersTable();
-      renderAnalyticsDashboard();
-    };
-  }
-})
-      .subscribe();
-  }
-
-  async function pushPendingToSupabase() {
-    if (!supabaseClient || !db || isSyncingToSupabase || !navigator.onLine) return;
-    isSyncingToSupabase = true;
-
+  async function pullSupabaseDeltas(userInitiated = false) {
     try {
-      const [products, orders, customers] = await Promise.all([
-        dbGetAll("products"),
-        dbGetAll("orders"),
-        dbGetAll("customers")
-      ]);
-
-      const unsavedProds = products.filter(p => p._syncStatus === "pending_upload");
-      const unsavedOrders = orders.filter(o => o._syncStatus === "pending_upload");
-      const unsavedCusts = customers.filter(c => c._syncStatus === "pending_upload");
-
-      // 1. Push Products
-      if (unsavedProds.length > 0) {
-        const payload = unsavedProds.map(p => ({
-          product_id: p.ProductID,
-          item_code: p.ItemCode || "",
-          name_mm: p.Name_MM,
-          sex: p.Sex || "Unisex",
-          type: p.Type || "",
-          length: p.Length || "တို",
-          size: String(p.Size || ""),
-          color_pattern: p.ColorPattern || "",
-          remark: p.Remark || "",
-          stock: Number(p.Stock) || 0,
-          buying_yuan: Number(p.BuyingYuan) || 0,
-          supplier_pct: Number(p.SupplierPct) || 0,
-          yuan_rate: Number(p.YuanRate) || 620,
-          cargo_fee: Number(p.CargoFee) || 2500,
-          total_capital: Number(p.TotalCapital) || 0,
-          normal_price: Number(p.NormalPrice) || 0,
-          selling_price: Number(p.SellingPrice) || 0,
-          wholesale_price: Number(p.WholesalePrice) || 0,
-          last_modified: p.LastModified || new Date().toISOString()
-        }));
-
-        const { error } = await supabaseClient.from("products").upsert(payload);
-        if (!error) await markAllAsSynced("products", unsavedProds);
-      }
-
-      // 2. Push Orders
-      if (unsavedOrders.length > 0) {
-        const payload = unsavedOrders.map(o => ({
-          sales_id: o.SalesID,
-          date: o.Date,
-          customer_id: o.CustomerID,
-          customer_name: o.CustomerName,
-          phone: o.Phone || "",
-          delivery_name: o.DeliveryName || "",
-          delivery_address: o.DeliveryAddress || "",
-          township_city: o.TownshipCity || "",
-          item_list: o.ItemList || [],
-          subtotal: Number(o.Subtotal) || 0,
-          discount_type: o.DiscountType || "none",
-          discount_amount: Number(o.DiscountAmount) || 0,
-          discount_label: o.DiscountLabel || "",
-          total_amount: Number(o.TotalAmount) || 0,
-          payment_type: o.PaymentType || "",
-          paid_status: o.PaidStatus || "not received yet",
-          status: o.Status || "Confirmed",
-          remark: o.Remark || "",
-          last_modified: o.LastModified || new Date().toISOString()
-        }));
-
-        const { error } = await supabaseClient.from("orders").upsert(payload);
-        if (!error) await markAllAsSynced("orders", unsavedOrders);
-      }
-
-      // 3. Push Customers
-      if (unsavedCusts.length > 0) {
-        const payload = unsavedCusts.map(c => ({
-          customer_id: c.CustomerID,
-          full_name: c.FullName,
-          phone: c.Phone || "",
-          default_address: c.DefaultAddress || "",
-          township_city: c.TownshipCity || "",
-          remark: c.Remark || "",
-          total_spend: Number(c.TotalSpend) || 0,
-          last_order_date: c.LastOrderDate || new Date().toISOString()
-        }));
-
-        const { error } = await supabaseClient.from("customers").upsert(payload);
-        if (!error) await markAllAsSynced("customers", unsavedCusts);
-      }
-
-      updateUnsavedChangesBadge();
-    } catch (err) {
-      console.warn("Supabase outbound push paused:", err);
-    } finally {
-  isSyncingToSupabase = false;
-  const [pLeft, oLeft, cLeft] = await Promise.all([
-    dbGetAll("products"), dbGetAll("orders"), dbGetAll("customers")
-  ]);
-  if (
-    pLeft.some(x => x._syncStatus === "pending_upload") ||
-    oLeft.some(x => x._syncStatus === "pending_upload") ||
-    cLeft.some(x => x._syncStatus === "pending_upload")
-  ) {
-    setTimeout(pushPendingToSupabase, 200);
-  }
-}
-}
-
-async function pushSettingsToSupabase() {
-    if (!supabaseClient || !navigator.onLine) return;
-    try {
-      const payload = Object.entries(appSettings).map(([k, v]) => ({
-        key: k,
-        value: v,
-        updated_at: new Date().toISOString()
-      }));
-
-      const { error } = await supabaseClient.from("store_settings").upsert(payload);
-      if (!error && db) {
-        const tx = db.transaction("settings", "readwrite");
-        const store = tx.objectStore("settings");
-        for (let [k, v] of Object.entries(appSettings)) {
-          store.put({ key: k, value: v, _syncStatus: "synced" });
-        }
-        await new Promise(r => { tx.oncomplete = r; });
-        updateUnsavedChangesBadge();
+      const counts = await Core.pullSupabaseDeltas(userInitiated);
+      if (userInitiated) {
+        alert(`⚡ Supabase Delta Sync Complete!\n• Updated Products: ${counts.products}\n• Updated Orders: ${counts.orders}\n• Updated Customers: ${counts.customers}`);
       }
     } catch (err) {
-      console.warn("Could not push settings to Supabase:", err);
+      if (userInitiated) alert(`❌ Delta Sync Error: ${err.message}`);
     }
   }
 
   async function migrateLocalMasterToSupabase() {
-    if (!supabaseClient || !navigator.onLine) {
-      return alert("⚠️ Supabase client is not connected or device is offline. Verify your credentials in Settings first.");
-    }
-
-    const [products, orders, customers, settings] = await Promise.all([
-      dbGetAll("products"),
-      dbGetAll("orders"),
-      dbGetAll("customers"),
-      dbGetAll("settings")
+    const [products, orders, customers] = await Promise.all([
+      dbGetAll("products"), dbGetAll("orders"), dbGetAll("customers")
     ]);
-
     const totalRecords = products.length + orders.length + customers.length + Object.keys(appSettings).length;
     if (totalRecords === 0) {
-      return alert("⚠️ Local database is completely empty. Please click '📥 Download Sheets' first to populate local data from Google Sheets.");
+      return alert("⚠️ Local database is empty. Download from Sheets first.");
     }
-
     const confirmed = confirm(
       `🚀 Start Cloud Migration to Supabase?\n\n` +
-      `This will upsert:\n` +
       `• ${Object.keys(appSettings).length} Store Settings\n` +
       `• ${products.length} Products & Variants\n` +
       `• ${customers.length} Customer Profiles\n` +
-      `• ${orders.length} Historical Sales Orders\n\n` +
-      `Existing records in Supabase with matching keys will be updated safely.`
+      `• ${orders.length} Historical Sales Orders`
     );
     if (!confirmed) return;
 
@@ -2063,153 +1707,18 @@ async function pushSettingsToSupabase() {
     const pBar = document.getElementById("migrationProgressBar");
     const pLabel = document.getElementById("migrationProgressLabel");
     const pFill = document.getElementById("migrationProgressFill");
-
     if (btn) btn.disabled = true;
     if (pBar) pBar.style.display = "block";
 
-    const updateProgress = (done, total, stageName) => {
-      const pct = Math.min(100, Math.round((done / total) * 100));
-      if (pFill) pFill.style.width = `${pct}%`;
-      if (pLabel) pLabel.innerText = `${stageName} (${done}/${total}) — ${pct}%`;
-    };
-
-    let processedCount = 0;
-
     try {
-      // -----------------------------------------------------------------------
-      // Stage 1: Store Settings
-      // -----------------------------------------------------------------------
-      updateProgress(processedCount, totalRecords, "1/4 Syncing Store Settings...");
-      const settingsPayload = Object.entries(appSettings).map(([k, v]) => ({
-        key: k,
-        value: v,
-        updated_at: new Date().toISOString()
-      }));
-      const { error: sErr } = await supabaseClient.from("store_settings").upsert(settingsPayload);
-      if (sErr) throw new Error(`Settings migration failed: ${sErr.message}`);
-      processedCount += settingsPayload.length;
-
-      // -----------------------------------------------------------------------
-      // Stage 2: Products (Batches of 50)
-      // -----------------------------------------------------------------------
-      const BATCH_SIZE = 50;
-      for (let i = 0; i < products.length; i += BATCH_SIZE) {
-        const chunk = products.slice(i, i + BATCH_SIZE);
-        const payload = chunk.map(p => ({
-          product_id: p.ProductID,
-          item_code: p.ItemCode || "",
-          name_mm: p.Name_MM,
-          sex: p.Sex || "Unisex",
-          type: p.Type || "",
-          length: p.Length || "တို",
-          size: String(p.Size || ""),
-          color_pattern: p.ColorPattern || "",
-          remark: p.Remark || "",
-          stock: Number(p.Stock) || 0,
-          buying_yuan: Number(p.BuyingYuan) || 0,
-          supplier_pct: Number(p.SupplierPct) || 0,
-          yuan_rate: Number(p.YuanRate) || 620,
-          cargo_fee: Number(p.CargoFee) || 2500,
-          total_capital: Number(p.TotalCapital) || 0,
-          normal_price: Number(p.NormalPrice) || 0,
-          selling_price: Number(p.SellingPrice) || 0,
-          wholesale_price: Number(p.WholesalePrice) || 0,
-          last_modified: p.LastModified || new Date().toISOString()
-        }));
-
-        const { error: pErr } = await supabaseClient.from("products").upsert(payload);
-        if (pErr) throw new Error(`Products batch failed at SKU ${chunk[0].ProductID}: ${pErr.message}`);
-        
-        processedCount += chunk.length;
-        updateProgress(processedCount, totalRecords, "2/4 Syncing Products...");
-      }
-
-      // -----------------------------------------------------------------------
-      // Stage 3: Customers (Batches of 50)
-      // -----------------------------------------------------------------------
-      for (let i = 0; i < customers.length; i += BATCH_SIZE) {
-        const chunk = customers.slice(i, i + BATCH_SIZE);
-        const payload = chunk.map(c => ({
-          customer_id: c.CustomerID,
-          full_name: c.FullName,
-          phone: c.Phone || "",
-          default_address: c.DefaultAddress || "",
-          township_city: c.TownshipCity || "",
-          remark: c.Remark || "",
-          total_spend: Number(c.TotalSpend) || 0,
-          last_order_date: c.LastOrderDate || new Date().toISOString()
-        }));
-
-        const { error: cErr } = await supabaseClient.from("customers").upsert(payload);
-        if (cErr) throw new Error(`Customers batch failed at ID ${chunk[0].CustomerID}: ${cErr.message}`);
-
-        processedCount += chunk.length;
-        updateProgress(processedCount, totalRecords, "3/4 Syncing Customers...");
-      }
-
-      // -----------------------------------------------------------------------
-      // Stage 4: Orders (Batches of 50)
-      // -----------------------------------------------------------------------
-      for (let i = 0; i < orders.length; i += BATCH_SIZE) {
-        const chunk = orders.slice(i, i + BATCH_SIZE);
-        const payload = chunk.map(o => {
-          let items = o.ItemList;
-          if (typeof items === "string") {
-            try { items = JSON.parse(items); } catch (e) { items = []; }
-          }
-          return {
-            sales_id: o.SalesID,
-            date: o.Date,
-            customer_id: o.CustomerID,
-            customer_name: o.CustomerName,
-            phone: o.Phone || "",
-            delivery_name: o.DeliveryName || "",
-            delivery_address: o.DeliveryAddress || "",
-            township_city: o.TownshipCity || "",
-            item_list: items || [],
-            subtotal: Number(o.Subtotal) || 0,
-            discount_type: o.DiscountType || "none",
-            discount_amount: Number(o.DiscountAmount) || 0,
-            discount_label: o.DiscountLabel || "",
-            total_amount: Number(o.TotalAmount) || 0,
-            payment_type: o.PaymentType || "",
-            paid_status: (o.PaidStatus !== undefined && o.PaidStatus !== null) ? String(o.PaidStatus).trim() : "",
-            status: o.Status || "Confirmed",
-            remark: o.Remark || "",
-            last_modified: o.LastModified || new Date().toISOString()
-          };
-        });
-
-        const { error: oErr } = await supabaseClient.from("orders").upsert(payload);
-        if (oErr) throw new Error(`Orders batch failed at SalesID ${chunk[0].SalesID}: ${oErr.message}`);
-
-        processedCount += chunk.length;
-        updateProgress(processedCount, totalRecords, "4/4 Syncing Orders...");
-      }
-
-      // -----------------------------------------------------------------------
-      // Finalize: Flag all local records as synced
-      // -----------------------------------------------------------------------
-      await Promise.all([
-        markAllAsSynced("products", products),
-        markAllAsSynced("orders", orders),
-        markAllAsSynced("customers", customers)
-      ]);
-
-      const sTx = db.transaction("settings", "readwrite");
-      const sStore = sTx.objectStore("settings");
-      for (let [k, v] of Object.entries(appSettings)) {
-        sStore.put({ key: k, value: v, _syncStatus: "synced" });
-      }
-      await new Promise(r => { sTx.oncomplete = r; });
-
-      localStorage.setItem(KEY_SB_LAST_SYNC, new Date().toISOString());
-      await updateUnsavedChangesBadge();
-
+      await Core.migrateLocalMasterToSupabase((done, total, stage) => {
+        const pct = Math.min(100, Math.round((done / total) * 100));
+        if (pFill) pFill.style.width = `${pct}%`;
+        if (pLabel) pLabel.innerText = `${stage} (${done}/${total}) — ${pct}%`;
+      });
       if (pLabel) pLabel.innerText = "✅ Migration Completed Successfully!";
-      alert(`🎉 Database Migration Successful!\n\nAll historical records are now seeded into Supabase.\nRealtime and delta synchronization are fully active.`);
+      alert("🎉 Database Migration Successful!");
     } catch (err) {
-      console.error("Migration Error:", err);
       if (pLabel) pLabel.innerText = `❌ Error: ${err.message}`;
       alert(`❌ Migration halted: ${err.message}`);
     } finally {
@@ -2217,183 +1726,101 @@ async function pushSettingsToSupabase() {
     }
   }
 
-  async function pullSupabaseDeltas(userInitiated = false) {
-    if (!supabaseClient || !db || !navigator.onLine) return;
-
+  async function forceFullSupabaseHydrationDesktop() {
+    if (!confirm("Download the entire database from Supabase and safely merge with your local data? Proceed?")) return;
+    const statusMsg = document.getElementById("cfgGasStatusMsg");
+    if (statusMsg) statusMsg.innerHTML = "⏳ Downloading full database from Supabase...";
     try {
-      let lastSync = localStorage.getItem(KEY_SB_LAST_SYNC) || "1970-01-01T00:00:00Z";
-
-      // 1. Pull Products
-      const { data: pData, error: pErr } = await supabaseClient
-        .from("products")
-        .select("*")
-        .gt("updated_at", lastSync);
-
-      if (!pErr && pData && pData.length > 0) {
-        const localProducts = await dbGetAll("products");
-        const localMap = new Map(localProducts.map(p => [p.ProductID, p]));
-
-        const txP = db.transaction("products", "readwrite");
-        const pStore = txP.objectStore("products");
-        
-        pData.forEach(p => {
-          const local = localMap.get(p.product_id);
-          // Safety Lock: Do not overwrite if local edits haven't uploaded yet
-          if (local && local._syncStatus === "pending_upload") return; 
-
-          pStore.put({
-            ProductID: p.product_id, ItemCode: p.item_code, Name_MM: p.name_mm,
-            Sex: p.sex, Type: p.type, Length: p.length, Size: p.size,
-            ColorPattern: p.color_pattern, Remark: p.remark, Stock: p.stock,
-            SellingPrice: p.selling_price, WholesalePrice: p.wholesale_price,
-            TotalCapital: p.total_capital, LastModified: p.last_modified, _syncStatus: "synced",
-            BuyingYuan: p.buying_yuan, SupplierPct: p.supplier_pct, YuanRate: p.yuan_rate,
-            CargoFee: p.cargo_fee, NormalPrice: p.normal_price
-          });
-        });
-        await new Promise(r => { txP.oncomplete = r; });
-        renderPosCatalog();
-        renderInventoryTable();
-      }
-
-      // 2. Pull Orders
-      const { data: oData, error: oErr } = await supabaseClient
-        .from("orders")
-        .select("*")
-        .gt("updated_at", lastSync);
-
-      if (!oErr && oData && oData.length > 0) {
-  const localOrders = await dbGetAll("orders");
-  const localMap = new Map(localOrders.map(o => [o.SalesID, o]));
-
-  const txO = db.transaction("orders", "readwrite");
-  const oStore = txO.objectStore("orders");
-  oData.forEach(o => {
-    const local = localMap.get(o.sales_id);
-    if (local && local._syncStatus === "pending_upload") return; // <-- ADD THIS
-
-    oStore.put({
-      SalesID: o.sales_id,
-            Date: o.date,
-            CustomerID: o.customer_id,
-            CustomerName: o.customer_name,
-            Phone: o.phone,
-            DeliveryName: o.delivery_name,
-            DeliveryAddress: o.delivery_address,
-            TownshipCity: o.township_city,
-            ItemList: o.item_list,
-            Subtotal: o.subtotal,
-            DiscountType: o.discount_type,
-            DiscountAmount: o.discount_amount,
-            DiscountLabel: o.discount_label,
-            TotalAmount: o.total_amount,
-            PaymentType: o.payment_type,
-            PaidStatus: o.paid_status,
-            Status: o.status,
-            Remark: o.remark,
-            LastModified: o.last_modified,
-            _syncStatus: "synced"
-          });
-        });
-        await new Promise(r => { txO.oncomplete = r; });
-        renderOrdersTable();
-      }
-
-      // 3. Pull Store Settings
-      const { data: sData, error: sErr } = await supabaseClient
-        .from("store_settings")
-        .select("*")
-        .gt("updated_at", lastSync);
-
-      if (!sErr && sData && sData.length > 0) {
-        const txS = db.transaction("settings", "readwrite");
-        const sStore = txS.objectStore("settings");
-        sData.forEach(row => {
-          appSettings[row.key] = row.value;
-          sStore.put({ key: row.key, value: row.value, _syncStatus: "synced" });
-        });
-        await new Promise(r => { txS.oncomplete = r; });
-        applyDynamicSettingsToUI();
-      }
-
-      // 4. Pull Customers
-      const { data: cData, error: cErr } = await supabaseClient
-        .from("customers")
-        .select("*")
-        .gt("updated_at", lastSync);
-
-     if (!cErr && cData && cData.length > 0) {
-  const localCusts = await dbGetAll("customers");
-  const localMap = new Map(localCusts.map(c => [c.CustomerID, c]));
-
-  const txC = db.transaction("customers", "readwrite");
-  const cStore = txC.objectStore("customers");
-  cData.forEach(c => {
-    const local = localMap.get(c.customer_id);
-    if (local && local._syncStatus === "pending_upload") return; // <-- ADD THIS
-
-    cStore.put({
-      CustomerID: c.customer_id,
-            FullName: c.full_name,
-            Phone: c.phone || "",
-            DefaultAddress: c.default_address || "",
-            TownshipCity: c.township_city || "",
-            Remark: c.remark || "",
-            TotalSpend: Number(c.total_spend) || 0,
-            LastOrderDate: c.last_order_date || new Date().toISOString(),
-            _syncStatus: "synced"
-          });
-        });
-        await new Promise(r => { txC.oncomplete = r; });
-        renderCustomersTable();
-      }
-
-      // 5. Update Sync Timestamp
-      localStorage.setItem(KEY_SB_LAST_SYNC, new Date().toISOString());
-      renderAnalyticsDashboard();
-
-      if (userInitiated) {
-        alert(`⚡ Supabase Delta Sync Complete!\n• Updated Products: ${pData ? pData.length : 0}\n• Updated Orders: ${oData ? oData.length : 0}`);
-      }
+      const counts = await Core.forceFullSupabaseHydration();
+      if (statusMsg) statusMsg.innerHTML = `<span style="color:green;">✅ Full Hydration Complete!</span>`;
+      alert(`🎉 Full Hydration Complete!\n\n• Products: ${counts.products}\n• Orders: ${counts.orders}\n• Customers: ${counts.customers}`);
     } catch (err) {
-      console.error("Delta pull failed:", err);
-      if (userInitiated) alert(`❌ Delta Sync Error: ${err.message}`);
+      alert("Hydration failed: " + err.message);
     }
   }
 
-  function dbGetAll(storeName) {
-    return new Promise((resolve) => {
-      if (!db) return resolve([]);
-      const tx = db.transaction(storeName, "readonly");
-      tx.objectStore(storeName).getAll().onsuccess = (e) => resolve(e.target.result || []);
-    });
+  async function persistUpdatedSettings(newRates = {}) {
+    await Core.persistUpdatedSettings(newRates);
+    appSettings = Core.getSettings();
   }
 
-  function dbPut(storeName, record) {
-    return new Promise((resolve, reject) => {
-      if (!db) return reject(new Error("Database not initialized"));
-      const tx = db.transaction(storeName, "readwrite");
-      tx.objectStore(storeName).put(record).onsuccess = () => {
-        updateUnsavedChangesBadge();
-        resolve(true);
-      };
-      tx.onerror = (e) => reject(e.target.error);
-    });
+  async function updateUnsavedChangesBadge() {
+    await Core.emitSyncState();
   }
 
-  async function loadSettings() {
-    try {
-      const saved = await dbGetAll("settings");
-      if (saved && saved.length > 0) {
-        saved.forEach(row => {
-          appSettings[row.key] = row.value;
-        });
+  function applySyncBadgeState({ supabaseState, unsaved, isAutoBackupSkipped: skipped, autoBackupSkipReason: reason }) {
+    isAutoBackupSkipped = skipped;
+    autoBackupSkipReason = reason || "";
+
+    const sbBadge = document.getElementById("supabaseStatusBadge");
+    if (sbBadge) {
+      if (supabaseState === "online") {
+        sbBadge.style.background = "#d4edda";
+        sbBadge.style.color = "#155724";
+        sbBadge.innerText = "⚡ Deltabase: Online";
+      } else if (supabaseState === "offline") {
+        sbBadge.style.background = "#fff3cd";
+        sbBadge.style.color = "#856404";
+        sbBadge.innerText = "⚡ Deltabase: Working Offline";
+      } else if (supabaseState === "error") {
+        sbBadge.style.background = "#f8d7da";
+        sbBadge.style.color = "#721c24";
+        sbBadge.innerText = "⚡ Deltabase: Error";
+      } else {
+        sbBadge.style.background = "#e2e8f0";
+        sbBadge.style.color = "#475569";
+        sbBadge.innerText = "⚡ Deltabase: Not Configured";
       }
-    } catch (e) {
-      console.warn("Using offline fallback settings", e);
     }
-    applyDynamicSettingsToUI();
+
+    const badge = document.getElementById("syncStatus");
+    const btnUpload = document.getElementById("btnUploadSheets");
+    const total = unsaved ? unsaved.total : 0;
+
+    if (skipped) {
+      if (badge) {
+        badge.className = "status-badge badge-stock-out";
+        badge.innerText = "⚠️ Auto-backup Skipped";
+        badge.title = `Auto-backup was skipped: ${reason}. Do a manual upload in Settings.`;
+      }
+      if (btnUpload) btnUpload.innerText = total > 0 ? `☁️ Upload Sheets (${total})` : "☁️ Upload Sheets";
+    } else if (total > 0) {
+      if (badge) {
+        badge.className = "status-badge badge-unsaved";
+        badge.innerText = `⏳ ${total} Unsaved Changes`;
+        badge.title = "";
+      }
+      if (btnUpload) btnUpload.innerText = `☁️ Upload Sheets (${total})`;
+    } else {
+      if (badge) {
+        badge.className = "status-badge badge-synced";
+        badge.innerText = "⚡ All Synced";
+        badge.title = "";
+      }
+      if (btnUpload) btnUpload.innerText = "☁️ Upload Sheets";
+    }
   }
+
+  window.addEventListener("DOMContentLoaded", async () => {
+    try {
+      db = await Core.init({
+        onProductsChange: () => { renderPosCatalog(); renderInventoryTable(); renderAnalyticsDashboard(); },
+        onOrdersChange: () => { renderOrdersTable(); renderCustomersTable(); renderAnalyticsDashboard(); },
+        onCustomersChange: () => { renderCustomersTable(); },
+        onSettingsChange: (s) => { appSettings = s; applyDynamicSettingsToUI(); renderPosCatalog(); },
+        onSyncStateChange: (state) => { applySyncBadgeState(state); }
+      });
+      appSettings = Core.getSettings();
+      supabaseClient = Core.getSupabaseClient();
+      renderPosCatalog();
+      renderInventoryTable();
+      renderOrdersTable();
+      renderCustomersTable();
+      renderAnalyticsDashboard();
+    } catch (err) {
+      console.error("Boot failure:", err);
+    }
+  });
 
   function applyDynamicSettingsToUI() {
     const types = ["All", ...(appSettings.ProductTypes || [])];
@@ -2401,7 +1828,7 @@ async function pushSettingsToSupabase() {
     const colors = appSettings.ProductColors || [];
     const paymentMethods = appSettings.PaymentMethods || ["KPay", "WavePay", "COD", "AYA Pay"];
     const deliveryServices = appSettings.DeliveryServices || ["Royal", "Wepots", "Ninja Van", "Safe", "self"];
-    const paidStatuses = appSettings.PaidStatuses || ["paid", "not received yet"];
+    const paidStatuses = appSettings.PaidStatuses || ["Paid", "Unpaid"];
 
     const posTypeChips = document.getElementById("posTypeChips");
     if (posTypeChips) {
@@ -2568,7 +1995,7 @@ async function pushSettingsToSupabase() {
     renderInventoryTable();
   }
 
-  async function persistUpdatedSettings(newRates = {}) {
+) {
     let hasChanges = false;
     for (const [k, v] of Object.entries(newRates)) {
       if (v !== undefined && v !== null && appSettings[k] !== v) {
@@ -2656,51 +2083,7 @@ async function pushSettingsToSupabase() {
     alert("✅ Store defaults & Supabase settings saved!");
   }
 
-  async function updateUnsavedChangesBadge() {
-    try {
-      const [products, orders, customers, settings] = await Promise.all([
-        dbGetAll("products"),
-        dbGetAll("orders"),
-        dbGetAll("customers"),
-        dbGetAll("settings")
-      ]);
 
-      const unsavedProds = products.filter(p => p._syncStatus === "pending_upload").length;
-      const unsavedOrders = orders.filter(o => o._syncStatus === "pending_upload").length;
-      const unsavedCusts = customers.filter(c => c._syncStatus === "pending_upload").length;
-      const unsavedSettings = settings.filter(s => s._syncStatus === "pending_upload").length;
-
-      const totalUnsaved = unsavedProds + unsavedOrders + unsavedCusts + (unsavedSettings > 0 ? 1 : 0);
-
-      const badge = document.getElementById("syncStatus");
-      const btnUpload = document.getElementById("btnUploadSheets");
-
-      if (isAutoBackupSkipped) {
-        if (badge) {
-          badge.className = "status-badge badge-stock-out";
-          badge.innerText = "⚠️ Auto-backup Skipped";
-          badge.title = `Auto-backup was skipped: ${autoBackupSkipReason}. Do a manual upload in Settings.`;
-        }
-        if (btnUpload) btnUpload.innerText = totalUnsaved > 0 ? `☁️ Upload Sheets (${totalUnsaved})` : "☁️ Upload Sheets";
-      } else if (totalUnsaved > 0) {
-        if (badge) {
-          badge.className = "status-badge badge-unsaved";
-          badge.innerText = `⏳ ${totalUnsaved} Unsaved Changes`;
-          badge.title = "";
-        }
-        if (btnUpload) btnUpload.innerText = `☁️ Upload Sheets (${totalUnsaved})`;
-      } else {
-        if (badge) {
-          badge.className = "status-badge badge-synced";
-          badge.innerText = "⚡ All Synced";
-          badge.title = "";
-        }
-        if (btnUpload) btnUpload.innerText = "☁️ Upload Sheets";
-      }
-    } catch (e) {
-      console.warn("Could not update unsaved badge:", e);
-    }
-  }
 
   async function generateNextSalesId() {
     return generateTimestampId("S");
@@ -2734,24 +2117,7 @@ async function pushSettingsToSupabase() {
     return Math.ceil(num / 1000) * 1000;
   }
 
-  window.addEventListener("DOMContentLoaded", async () => {
-    try {
-      await initDatabase();
-      await loadSettings();
-      initSupabaseClient(); // <-- Initialize Supabase client
-      renderPosCatalog();
-      renderInventoryTable();
-      renderOrdersTable();
-      renderCustomersTable();
-      renderAnalyticsDashboard();
-      updateUnsavedChangesBadge();
-
-      // Schedule daily background check 30 seconds after boot
-      setTimeout(runDailyAutoBackupCheck, 30000);
-    } catch (err) {
-      console.error("Boot failure:", err);
-    }
-  });
+  
 
 document.addEventListener("click", (e) => {
   if (!e.target.closest(".customer-suggestion-dropdown")) {
@@ -3687,93 +3053,7 @@ async function fetchFullTablePaged(tableName) {
     return allRows;
   }
 
-  async function forceFullSupabaseHydrationDesktop() {
-    if (!supabaseClient || !navigator.onLine) return alert("⚠️ Supabase is offline. Check settings.");
-    if (!confirm("This will download the entire database from Supabase and merge it with your local data. Proceed?")) return;
 
-    try {
-      const statusMsg = document.getElementById("cfgGasStatusMsg");
-      if (statusMsg) statusMsg.innerHTML = "⏳ Downloading full database from Supabase (this may take a moment)...";
-
-      const [pData, oData, cData, sData] = await Promise.all([
-        fetchFullTablePaged("products"),
-        fetchFullTablePaged("orders"),
-        fetchFullTablePaged("customers"),
-        fetchFullTablePaged("store_settings")
-      ]);
-
-      // 1. Hydrate Store Settings
-      if (sData && sData.length > 0) {
-        const txS = db.transaction("settings", "readwrite");
-        const storeS = txS.objectStore("settings");
-        sData.forEach(r => {
-          appSettings[r.key] = r.value;
-          storeS.put({ key: r.key, value: r.value, _syncStatus: "synced" });
-        });
-        await new Promise(r => { txS.oncomplete = r; });
-        applyDynamicSettingsToUI();
-      }
-
-      // 2. Hydrate Products
-      if (pData && pData.length > 0) {
-        const txP = db.transaction("products", "readwrite");
-        const storeP = txP.objectStore("products");
-        pData.forEach(p => storeP.put({
-          ProductID: p.product_id, ItemCode: p.item_code, Name_MM: p.name_mm,
-          Sex: p.sex, Type: p.type, Length: p.length, Size: p.size,
-          ColorPattern: p.color_pattern, Remark: p.remark, Stock: p.stock,
-          SellingPrice: p.selling_price, WholesalePrice: p.wholesale_price,
-          TotalCapital: p.total_capital, LastModified: p.last_modified, _syncStatus: "synced",
-          BuyingYuan: p.buying_yuan, SupplierPct: p.supplier_pct, YuanRate: p.yuan_rate,
-          CargoFee: p.cargo_fee, NormalPrice: p.normal_price
-        }));
-        await new Promise(r => { txP.oncomplete = r; });
-      }
-
-      // 3. Hydrate Orders
-      if (oData && oData.length > 0) {
-        const txO = db.transaction("orders", "readwrite");
-        const storeO = txO.objectStore("orders");
-        oData.forEach(o => storeO.put({
-          SalesID: o.sales_id, Date: o.date, CustomerID: o.customer_id, CustomerName: o.customer_name,
-          Phone: o.phone, DeliveryName: o.delivery_name, DeliveryAddress: o.delivery_address,
-          TownshipCity: o.township_city, ItemList: o.item_list, Subtotal: o.subtotal,
-          DiscountType: o.discount_type, DiscountAmount: o.discount_amount, TotalAmount: o.total_amount,
-          PaymentType: o.payment_type, PaidStatus: o.paid_status, Status: o.status,
-          Remark: o.remark, LastModified: o.last_modified, _syncStatus: "synced",
-          DiscountLabel: o.discount_label
-        }));
-        await new Promise(r => { txO.oncomplete = r; });
-      }
-
-      // 4. Hydrate Customers
-      if (cData && cData.length > 0) {
-        const txC = db.transaction("customers", "readwrite");
-        const storeC = txC.objectStore("customers");
-        cData.forEach(c => storeC.put({
-          CustomerID: c.customer_id, FullName: c.full_name, Phone: c.phone || "",
-          DefaultAddress: c.default_address || "", TownshipCity: c.township_city || "",
-          Remark: c.remark || "", TotalSpend: c.total_spend || 0, LastOrderDate: c.last_order_date || new Date().toISOString(),
-          _syncStatus: "synced"
-        }));
-        await new Promise(r => { txC.oncomplete = r; });
-      }
-
-      // Reset sync clock and render UI
-      localStorage.setItem(KEY_SB_LAST_SYNC, new Date().toISOString());
-      renderPosCatalog();
-      renderInventoryTable();
-      renderOrdersTable();
-      renderCustomersTable();
-      renderAnalyticsDashboard();
-      updateUnsavedChangesBadge();
-
-      if (statusMsg) statusMsg.innerHTML = `<span style="color:green;">✅ Full Hydration Complete!</span>`;
-      alert(`🎉 Full Hydration Complete!\n\nDownloaded:\n• Products: ${pData.length}\n• Orders: ${oData.length}\n• Customers: ${cData.length}`);
-    } catch (err) {
-      alert("Hydration failed: " + err.message);
-    }
-  }
 
   async function openItemHistoryModal(productId) {
     const [orders, products] = await Promise.all([
@@ -3803,7 +3083,8 @@ async function fetchFullTablePaged(tableName) {
           dateObj: new Date(o.Date),
           dateStr: new Date(o.Date).toLocaleDateString(),
           customer: o.CustomerName || "Unknown",
-          qty: qty
+          qty: qty,
+          salesId: o.SalesID || "-"
         });
       }
     });
@@ -3814,13 +3095,14 @@ async function fetchFullTablePaged(tableName) {
     const tbody = document.getElementById('historyTableBody');
     
     if (historyRows.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="3" style="text-align: center; color: #888; padding: 15px;">No sales recorded for this specific variant yet.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="4" style="text-align: center; color: #888; padding: 15px;">No sales recorded for this specific variant yet.</td></tr>`;
     } else {
       tbody.innerHTML = historyRows.map(row => `
         <tr>
           <td style="font-size: 11px;">${row.dateStr}</td>
           <td><b>${row.customer}</b></td>
           <td style="text-align: center; font-weight: bold; color: var(--primary);">${row.qty}</td>
+          <td style="font-family: monospace; font-size: 10px;">${row.salesId}</td>
         </tr>
       `).join('');
     }
@@ -4062,7 +3344,7 @@ async function fetchFullTablePaged(tableName) {
     }
 
     const deliveryServices = appSettings.DeliveryServices || ["Royal", "Wepots", "Ninja Van", "Safe", "Self"];
-    const standardPaidStatuses = appSettings.PaidStatuses || ["paid", "not received yet"];
+    const standardPaidStatuses = appSettings.PaidStatuses || ["Paid", "Unpaid"];
 
     tbody.innerHTML = filtered.map(o => {
       const items = Array.isArray(o.ItemList) ? o.ItemList : [];
@@ -5143,7 +4425,7 @@ async function fetchFullTablePaged(tableName) {
     document.getElementById('slipDeliveryName').innerText = o.DeliveryName || 'Standard';
     document.getElementById('slipAddress').innerText = `${o.DeliveryAddress || ''}, ${o.TownshipCity || ''}`;
     document.getElementById('slipPaymentType').innerText = o.PaymentType;
-    document.getElementById('slipPaidStatus').innerText = (o.PaidStatus || 'not received yet').toUpperCase();
+    document.getElementById('slipPaidStatus').innerText = (o.PaidStatus || 'Unpaid').toUpperCase();
     document.getElementById('slipSubtotal').innerText = `${Number(subtotal).toLocaleString()} MMK`;
 
     const slipDiscRow = document.getElementById('slipDiscountRow');
@@ -5177,21 +4459,12 @@ async function fetchFullTablePaged(tableName) {
   }
 
   async function testGasEndpointConnection() {
-    const url = (document.getElementById("cfgGasUrlInput")?.value || getGasEndpointUrl()).trim();
-    const status = document.getElementById("cfgGasStatusMsg") || document.getElementById("gasConfigStatus");
-    if (!url) {
-      if (status) status.innerHTML = "<span style='color:red;'>⚠️ Please enter a Web App URL first.</span>";
-      return;
-    }
+    const url = (document.getElementById("cfgGasUrlInput")?.value || Core.getGasEndpointUrl()).trim();
+    const status = document.getElementById("cfgGasStatusMsg");
     if (status) status.innerHTML = "⏳ Testing connection...";
     try {
-      const res = await fetch(url);
-      const data = await res.json();
-      if (data.status === "success") {
-        if (status) status.innerHTML = "<span style='color:green;'>✅ Connection successful!</span>";
-      } else {
-        if (status) status.innerHTML = `<span style='color:orange;'>⚠️ Response: ${data.message || 'Unknown response'}</span>`;
-      }
+      await Core.testGasEndpointConnection(url);
+      if (status) status.innerHTML = "<span style='color:green;'>✅ Connection successful!</span>";
     } catch (err) {
       if (status) status.innerHTML = `<span style='color:red;'>❌ Connection failed: ${err.message}</span>`;
     }
@@ -5316,103 +4589,23 @@ async function fetchFullTablePaged(tableName) {
   }
 
   async function downloadFromGoogleSheets() {
-    const gasUrl = getGasEndpointUrl();
-    if (!gasUrl) {
-      alert("⚠️ Web App URL is missing. Please configure your Google Apps Script endpoint in Settings.");
-      openGasConfigModal();
-      return;
+    const counts = await Core.getUnsavedCounts();
+    if (counts.total > 0) {
+      if (!confirm(`⚠️ You have ${counts.total} unsaved local change(s). Merging will keep them safe. Proceed?`)) return;
     }
-
-    const [localProds, localOrders, localCusts] = await Promise.all([
-      dbGetAll("products"),
-      dbGetAll("orders"),
-      dbGetAll("customers")
-    ]);
-
-    const totalUnsaved = localProds.filter(p => p._syncStatus === "pending_upload").length +
-                         localOrders.filter(o => o._syncStatus === "pending_upload").length +
-                         localCusts.filter(c => c._syncStatus === "pending_upload").length;
-
-    if (totalUnsaved > 0) {
-      const confirmDownload = confirm(
-        `⚠️ WARNING: You have ${totalUnsaved} unsaved local record(s) pending upload.\n\n` +
-        `Downloading will merge cloud records without wiping your unsaved sales. Proceed?`
-      );
-      if (!confirmDownload) return;
-    }
-
-    const status = document.getElementById('syncStatus');
-    if (status) {
-      status.className = "status-badge badge-unsaved";
-      status.innerText = "⏳ Merging Sheets...";
-    }
-
+    const status = document.getElementById("syncStatus");
+    if (status) { status.className = "status-badge badge-unsaved"; status.innerText = "⏳ Merging Sheets..."; }
     try {
-      const response = await fetch(gasUrl, { method: "GET" });
-      const res = await response.json();
-
-      if (res.status !== "success") throw new Error(res.message || "Failed to pull data");
-
-      const { products, orders, customers, settings } = res.data;
-
-      await smartMergeCollection("products", "ProductID", products || []);
-
-      localStorage.setItem(KEY_KNOWN_CLOUD_COUNTS, JSON.stringify({
-        products: (products || []).length,
-        orders: (orders || []).length,
-        customers: (customers || []).length
-      }));
-
-      const normalizedOrders = (orders || []).map(o => {
-        if (typeof o.ItemList === "string") {
-          try { o.ItemList = JSON.parse(o.ItemList); } catch(e) { o.ItemList = []; }
-        }
-        return o;
-      });
-      await smartMergeCollection("orders", "SalesID", normalizedOrders);
-
-      let legacyCounter = 1;
-      const normalizedCustomers = (customers || []).map(c => {
-        let custId = c.CustomerID;
-        if (!custId) {
-          custId = "C" + String(legacyCounter).padStart(6, "0");
-          legacyCounter++;
-        }
-        return {
-          ...c,
-          CustomerID: custId,
-          FullName: c.FullName || "Customer",
-          Phone: c.Phone ? String(c.Phone).trim() : "",
-          DefaultAddress: c.DefaultAddress || "",
-          TownshipCity: c.TownshipCity || "",
-          Remark: c.Remark || "",
-          LastOrderDate: c.LastOrderDate || new Date().toISOString()
-        };
-      });
-      await smartMergeCollection("customers", "CustomerID", normalizedCustomers);
-
-      if (settings && typeof settings === "object") {
-        const tx = db.transaction("settings", "readwrite");
-        const sStore = tx.objectStore("settings");
-        Object.keys(settings).forEach(k => {
-          appSettings[k] = settings[k];
-          sStore.put({ key: k, value: settings[k] });
-        });
-        await new Promise(r => { tx.oncomplete = r; });
-        applyDynamicSettingsToUI();
-      }
-
-      renderPosCatalog();
-      renderInventoryTable();
-      renderOrdersTable();
-      renderCustomersTable();
-      renderAnalyticsDashboard();
-      await updateUnsavedChangesBadge();
-
+      await Core.downloadFromGoogleSheets();
       alert("✅ Cloud data & Settings merged successfully!");
     } catch (err) {
-      alert("Download Error: " + err.message);
-      await updateUnsavedChangesBadge();
+      if (err.message === "MISSING_GAS_URL") {
+        alert("⚠️ Web App URL is missing. Please configure your Google Apps Script endpoint in Settings.");
+        openStoreSettingsModal();
+      } else {
+        alert("Download Error: " + err.message);
+      }
+      await Core.emitSyncState();
     }
   }
 
@@ -5443,76 +4636,20 @@ async function fetchFullTablePaged(tableName) {
   }
 
   async function uploadToGoogleSheets() {
-    const gasUrl = getGasEndpointUrl();
-    if (!gasUrl) {
+    if (!Core.getGasEndpointUrl()) {
       alert("⚠️ Web App URL is missing. Please configure your Google Apps Script endpoint in Settings.");
-      openGasConfigModal();
+      openStoreSettingsModal();
       return;
     }
-
     if (!confirm("This will backup local records into Google Sheets. Continue?")) return;
-    const status = document.getElementById('syncStatus');
-    if (status) {
-      status.className = "status-badge badge-unsaved";
-      status.innerText = "⏳ Uploading...";
-    }
-
+    const status = document.getElementById("syncStatus");
+    if (status) { status.className = "status-badge badge-unsaved"; status.innerText = "⏳ Uploading..."; }
     try {
-      const [products, orders, customers] = await Promise.all([
-        dbGetAll("products"),
-        dbGetAll("orders"),
-        dbGetAll("customers")
-      ]);
-
-      const payload = {
-        products: products.map(cleanRecordForSync),
-        orders: orders.map(cleanRecordForSync),
-        customers: customers.map(c => {
-          const custOrders = orders.filter(o => o.CustomerID === c.CustomerID && o.Status !== "Cancelled");
-          c.TotalSpend = custOrders.reduce((sum, o) => sum + (Number(o.TotalAmount) || 0), 0);
-          return cleanRecordForSync(c);
-        }),
-        settings: appSettings
-      };
-
-      const response = await fetch(gasUrl, {
-        method: "POST",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify(payload)
-      });
-
-      const res = await response.json();
-      if (res.status !== "success") throw new Error(res.message || "Failed to push data");
-
-      await markAllAsSynced("products", products);
-      await markAllAsSynced("orders", orders);
-      await markAllAsSynced("customers", customers);
-
-      // Persist settings with _syncStatus: "synced"
-      const sTx = db.transaction("settings", "readwrite");
-      const sStore = sTx.objectStore("settings");
-      for (let [k, v] of Object.entries(appSettings)) {
-        sStore.put({ key: k, value: v, _syncStatus: "synced" });
-      }
-      await new Promise(r => { sTx.oncomplete = r; });
-
-      const todayStr = new Date().toISOString().slice(0, 10);
-      localStorage.setItem(KEY_LAST_DAILY_BACKUP, todayStr);
-      localStorage.setItem(KEY_KNOWN_CLOUD_COUNTS, JSON.stringify({
-        products: products.length,
-        orders: orders.length,
-        customers: customers.length
-      }));
-
-      // Resolve the skipped state upon manual upload
-      isAutoBackupSkipped = false;
-      autoBackupSkipReason = "";
-
-      await updateUnsavedChangesBadge();
+      await Core.uploadToGoogleSheets();
       alert("✅ Google Sheets backup updated successfully!");
     } catch (err) {
       alert("Upload Error: " + err.message);
-      await updateUnsavedChangesBadge();
+      await Core.emitSyncState();
     }
   }
 
