@@ -1995,28 +1995,6 @@
     renderInventoryTable();
   }
 
-) {
-    let hasChanges = false;
-    for (const [k, v] of Object.entries(newRates)) {
-      if (v !== undefined && v !== null && appSettings[k] !== v) {
-        appSettings[k] = v;
-        hasChanges = true;
-      }
-    }
-
-    if (hasChanges && db) {
-      const tx = db.transaction("settings", "readwrite");
-      const store = tx.objectStore("settings");
-      for (const [k, v] of Object.entries(appSettings)) {
-        store.put({ key: k, value: v, _syncStatus: "pending_upload" });
-      }
-      await new Promise(r => { tx.oncomplete = r; });
-      applyDynamicSettingsToUI();
-      updateUnsavedChangesBadge();
-      pushSettingsToSupabase(); // <-- Immediate sync to Supabase
-    }
-  }
-
   function openStoreSettingsModal() {
     document.getElementById('cfgYuanRate').value = appSettings.DefaultYuanRate || 620;
     document.getElementById('cfgCargoFee').value = appSettings.DefaultCargoFee || 2500;
