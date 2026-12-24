@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Mini-M POS">
   <link rel="apple-touch-icon" href="logo.png">
-  <script src="core.js?v=1"></script>
+  <script src="core.js?v=2"></script>
 
   <style>
     :root {
@@ -1058,6 +1058,14 @@
         <button class="btn btn-success btn-sm" style="flex:1;" onclick="saveMobileCustomer()">💾 Save Profile</button>
       </div>
 
+      <div id="mcMergeSection" style="background:#f0f4f8; border:1px solid #cbd5e0; border-radius:6px; padding:8px; margin-bottom:8px;">
+        <label style="margin:0 0 4px 0; color:#2b6cb0;">🔀 Merge Duplicate Into This Profile:</label>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <select id="mcMergeSelect" style="flex:1; margin-top:0; padding:6px; font-size:12px;"></select>
+          <button type="button" class="btn btn-warning btn-sm" onclick="mergeMobileCustomer()" style="white-space:nowrap;">🔀 Merge</button>
+        </div>
+      </div>
+
       <div class="grid-2">
         <div>
           <label>Customer ID:</label>
@@ -1105,14 +1113,18 @@
       <input type="hidden" id="eoSalesId">
       <input type="hidden" id="eoCustId">
 
+      <div style="background:#f0f4f8; border:1px solid #cbd5e0; border-radius:6px; padding:7px 8px; margin-bottom:6px;">
+        <label style="margin:0 0 3px 0; color:#2b6cb0;">🔄 Switch Linked Customer:</label>
+        <select id="eoCustomerSwitchSelect" onchange="handleMobileEditOrderCustomerSwitch(this.value)" style="margin-top:0; padding:6px; font-size:12px;"></select>
+      </div>
       <div class="grid-2">
         <div>
-          <label>Customer Name *:</label>
-          <input type="text" id="eoCustName">
+          <label>Customer Name (Profile):</label>
+          <input type="text" id="eoCustName" readonly style="background:#e9ecef;">
         </div>
         <div>
-          <label>Phone:</label>
-          <input type="tel" id="eoPhone">
+          <label>Phone (Profile):</label>
+          <input type="tel" id="eoPhone" readonly style="background:#e9ecef;">
         </div>
       </div>
 
@@ -2562,13 +2574,17 @@
     // ORDERS & EDIT ORDER (FULL DESKTOP PARITY)
     // =========================================================================
     async function renderOrdersTable() {
-      const orders = await dbGetAll("orders");
+      const [orders, customers] = await Promise.all([dbGetAll("orders"), dbGetAll("customers")]);
+      const custMap = Core.buildCustomerMap(customers);
       const query = (document.getElementById("orderSearch")?.value || "").toLowerCase().trim();
       const container = document.getElementById("ordersCardsContainer");
       if (!container) return;
 
       orders.sort((a, b) => new Date(b.Date) - new Date(a.Date));
-      const filtered = orders.filter(o => !query || `${o.SalesID} ${o.CustomerName} ${o.Phone || ""} ${o.DeliveryName || ""} ${o.PaidStatus || ""} ${o.Status || ""}`.toLowerCase().includes(query));
+      const filtered = orders.filter(o => {
+        const rc = Core.resolveOrderCustomer(o, custMap);
+        return !query || `${o.SalesID} ${rc.FullName} ${rc.Phone || ""} ${o.DeliveryName || ""} ${o.PaidStatus || ""} ${o.Status || ""}`.toLowerCase().includes(query);
+      });
 
       if (filtered.length === 0) {
         container.innerHTML = `<div style="text-align:center; color:#888; padding:20px;">No matching orders found.</div>`;
@@ -2589,7 +2605,7 @@
               <b style="font-family:monospace;">#${o.SalesID}</b>
               <span class="status-badge ${badgeClass}">${curPaid || "Not Set"}</span>
             </div>
-            <div style="font-size:12px; margin-top:4px;"><b>${o.CustomerName}</b> ${o.Phone ? `(${o.Phone})` : ""} • <span style="color:#888; font-size:11px;">${new Date(o.Date).toLocaleDateString()}</span></div>
+            <div style="font-size:12px; margin-top:4px;"><b>${Core.resolveOrderCustomer(o, custMap).FullName}</b> ${Core.resolveOrderCustomer(o, custMap).Phone ? `(${Core.resolveOrderCustomer(o, custMap).Phone})` : ""} • <span style="color:#888; font-size:11px;">${new Date(o.Date).toLocaleDateString()}</span></div>
             <div style="font-size:11px; color:#555; margin-top:2px;">${(o.ItemList || []).map(i => `${i.Name_MM} (${i.Size}) x${i.Quantity}`).join(", ")}</div>
             <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px;">
               <b style="font-size:13px; color:var(--primary);">${Number(o.TotalAmount).toLocaleString()} MMK</b>
@@ -2679,19 +2695,41 @@
       });
     }
 
+    async function handleMobileEditOrderCustomerSwitch(newCustId) {
+      if (!newCustId) return;
+      const customers = await dbGetAll("customers");
+      const c = customers.find(x => x.CustomerID === newCustId);
+      if (!c) return;
+      document.getElementById("eoCustId").value = c.CustomerID;
+      document.getElementById("eoCustName").value = c.FullName || "";
+      document.getElementById("eoPhone").value = c.Phone || "";
+    }
+
     async function openMobileEditOrderModal(salesId) {
-      const orders = await dbGetAll("orders");
+      const [orders, customers] = await Promise.all([dbGetAll("orders"), dbGetAll("customers")]);
       const o = orders.find(x => x.SalesID === salesId);
       if (!o) return;
+      const resolved = Core.resolveOrderCustomer(o, Core.buildCustomerMap(customers));
 
       mobileEditingOrderOriginal = JSON.parse(JSON.stringify(o));
       mobileEditingOrderItems = JSON.parse(JSON.stringify(o.ItemList || []));
 
       document.getElementById("eoModalTitle").innerText = `✏️ Edit #${o.SalesID}`;
       document.getElementById("eoSalesId").value = o.SalesID;
-      document.getElementById("eoCustId").value = o.CustomerID || "";
-      document.getElementById("eoCustName").value = o.CustomerName || "";
-      document.getElementById("eoPhone").value = o.Phone || "";
+      document.getElementById("eoCustId").value = resolved.CustomerID || "";
+      document.getElementById("eoCustName").value = resolved.FullName || "";
+      document.getElementById("eoPhone").value = resolved.Phone || "";
+
+      const switchEl = document.getElementById("eoCustomerSwitchSelect");
+      if (switchEl) {
+        const sorted = [...customers].sort((a, b) => (a.FullName || "").localeCompare(b.FullName || ""));
+        switchEl.innerHTML = sorted.map(c =>
+          `<option value="${c.CustomerID}" ${c.CustomerID === resolved.CustomerID ? "selected" : ""}>${c.FullName}${c.Phone ? " (" + c.Phone + ")" : ""} — ${c.CustomerID}</option>`
+        ).join("");
+        if (!resolved.isLinked && resolved.CustomerID) {
+          switchEl.insertAdjacentHTML("afterbegin", `<option value="${resolved.CustomerID}" selected>${resolved.FullName} (Legacy ID)</option>`);
+        }
+      }
       document.getElementById("eoTownship").value = o.TownshipCity || "";
       document.getElementById("eoAddress").value = o.DeliveryAddress || "";
       document.getElementById("eoRemark").value = o.Remark || "";
@@ -2839,6 +2877,7 @@
 
       const updatedOrder = {
         ...mobileEditingOrderOriginal,
+        CustomerID: document.getElementById("eoCustId").value || mobileEditingOrderOriginal.CustomerID,
         CustomerName: name,
         Phone: phone,
         DeliveryName: document.getElementById("eoDeliverySelect").value,
@@ -2893,23 +2932,7 @@
 
       tx.objectStore("orders").put(updatedOrder);
 
-      const targetCustId = document.getElementById("eoCustId").value || mobileEditingOrderOriginal.CustomerID;
-      if (targetCustId) {
-        const cStore = tx.objectStore("customers");
-        const cReq = cStore.get(targetCustId);
-        cReq.onsuccess = () => {
-          const existing = cReq.result;
-          if (existing) {
-            existing.FullName = name;
-            if (phone) existing.Phone = phone;
-            if (township) existing.TownshipCity = township;
-            if (address) existing.DefaultAddress = address;
-            existing.LastOrderDate = timestamp;
-            existing._syncStatus = "pending_upload";
-            cStore.put(existing);
-          }
-        };
-      }
+      // Option 1: Customers table is single source of truth; don't overwrite profile from Edit Order.
 
       tx.oncomplete = () => {
         closeModal("editOrderModal");
@@ -2991,7 +3014,37 @@
             </div>
           `).join("");
 
+      const mergeSec = document.getElementById("mcMergeSection");
+      const mergeSel = document.getElementById("mcMergeSelect");
+      if (mergeSec && mergeSel) {
+        mergeSec.style.display = "block";
+        const others = customers.filter(x => x.CustomerID !== c.CustomerID).sort((a, b) => (a.FullName || "").localeCompare(b.FullName || ""));
+        mergeSel.innerHTML = `<option value="">-- Pick duplicate to absorb --</option>` +
+          others.map(x => `<option value="${x.CustomerID}">${x.FullName}${x.Phone ? " (" + x.Phone + ")" : ""} — ${x.CustomerID}</option>`).join("");
+      }
+
       document.getElementById("customerModal").style.display = "flex";
+    }
+
+    async function mergeMobileCustomer() {
+      const primaryId = document.getElementById("mcId").value;
+      const duplicateId = document.getElementById("mcMergeSelect").value;
+      if (!duplicateId) return alert("Please pick a duplicate customer profile to merge.");
+
+      const primaryName = document.getElementById("mcName").value || primaryId;
+      const dupLabel = document.getElementById("mcMergeSelect").selectedOptions[0]?.text || duplicateId;
+      if (!confirm(`Merge duplicate:\n"${dupLabel}"\n\nINTO keeper:\n"${primaryName} (${primaryId})"?\n\nAll previous orders will be reassigned and the duplicate deleted locally and in Supabase.`)) return;
+
+      try {
+        const res = await Core.mergeCustomers(primaryId, duplicateId);
+        renderCustomersTable();
+        renderOrdersTable();
+        renderAnalytics();
+        await openCustomerModal(primaryId);
+        alert(`✅ Merged!\n• Orders reassigned: ${res.reassignedCount}\n• Deleted in Supabase: ${res.deletedInCloud ? "Yes" : "Offline/Queued"}`);
+      } catch (err) {
+        alert("❌ Merge failed: " + err.message);
+      }
     }
 
     function openNewCustomerModal() {
@@ -3002,6 +3055,7 @@
       document.getElementById("mcTownship").value = "";
       document.getElementById("mcRemark").value = "";
       document.getElementById("mcAddress").value = "";
+      const ms = document.getElementById("mcMergeSection"); if (ms) ms.style.display = "none";
       document.getElementById("mcHistoryList").innerHTML = `<div style="text-align:center; color:#888; padding:8px;">New customer profile.</div>`;
       document.getElementById("customerModal").style.display = "flex";
     }
@@ -3091,6 +3145,13 @@
       document.getElementById("vDate").innerText = new Date(order.Date).toLocaleString();
       document.getElementById("vCustName").innerText = order.CustomerName;
       document.getElementById("vPhone").innerText = order.Phone || "None";
+      if (order.CustomerID) {
+        dbGetAll("customers").then(custs => {
+          const live = Core.resolveOrderCustomer(order, Core.buildCustomerMap(custs));
+          document.getElementById("vCustName").innerText = live.FullName;
+          document.getElementById("vPhone").innerText = live.Phone || "None";
+        });
+      }
       document.getElementById("vDeliveryName").innerText = order.DeliveryName || "Not assigned";
       document.getElementById("vAddress").innerText = `${order.DeliveryAddress || ""}${order.TownshipCity ? ", " + order.TownshipCity : ""}` || "Not specified";
       document.getElementById("vPaymentType").innerText = order.PaymentType || "-";
