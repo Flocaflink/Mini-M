@@ -9,7 +9,84 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Padauk:wght@400;700&family=Segoe+UI:wght@400;600;700&display=swap" rel="stylesheet">
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js">
+  function openRepriceModal() {
+    document.getElementById('rpNewYuanRate').value = appSettings.DefaultYuanRate || 620;
+    const typeSel = document.getElementById('rpTypeFilter');
+    const types = ['All', ...(appSettings.ProductTypes || [])];
+    typeSel.innerHTML = types.map(t => `<option value="${t}">${t === 'All' ? 'All Categories' : t}</option>`).join('');
+    document.getElementById('rpInStockOnly').checked = true;
+    document.getElementById('rpSummary').innerText = '';
+    document.getElementById('rpPreviewBody').innerHTML = '<tr><td colspan="6" style="text-align:center; color:#888; padding:16px;">Enter a new Yuan rate and click <b>Preview</b>.</td></tr>';
+    document.getElementById('repriceModal').style.display = 'flex';
+  }
+
+  async function previewReprice() {
+    const rate = parseFloat(document.getElementById('rpNewYuanRate').value);
+    const inStockOnly = document.getElementById('rpInStockOnly').checked;
+    const typeFilter = document.getElementById('rpTypeFilter').value;
+    const tbody = document.getElementById('rpPreviewBody');
+    const summary = document.getElementById('rpSummary');
+    try {
+      const rows = await Core.previewRepriceByYuanRate({ newYuanRate: rate, inStockOnly, typeFilter });
+      const changed = rows.filter(r => r.Changed).length;
+      summary.innerText = `Found ${rows.length} SKU(s) with Buying Yuan > 0 — ${changed} price(s) will change at ${rate.toLocaleString()} MMK/¥.`;
+      if (rows.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:#888; padding:16px;">No matching items with Buying Yuan recorded.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = rows.map(r => `
+        <tr style="${r.Changed ? 'background:#fffaf0;' : ''}">
+          <td><b>${r.ProductID}</b><br><span style="font-size:10px; color:#555;">${r.Name_MM} (${r.Size}) • ¥${r.BuyingYuan}</span></td>
+          <td style="text-align:center;">${r.Stock}</td>
+          <td style="text-align:right; color:#666;">${Number(r.OriginalSellingPrice).toLocaleString()}</td>
+          <td style="text-align:right;">${Number(r.OldSellingPrice).toLocaleString()}</td>
+          <td style="text-align:right; font-weight:bold; color:var(--primary);">${Number(r.NewSellingPrice).toLocaleString()}</td>
+          <td style="text-align:right; font-size:11px;">${Number(r.NewWholesalePrice).toLocaleString()}</td>
+        </tr>
+      `).join('');
+    } catch (err) {
+      alert("❌ " + err.message);
+    }
+  }
+
+  async function applyReprice() {
+    const rate = parseFloat(document.getElementById('rpNewYuanRate').value);
+    const inStockOnly = document.getElementById('rpInStockOnly').checked;
+    const typeFilter = document.getElementById('rpTypeFilter').value;
+    if (!rate || rate <= 0) return alert("Please enter a valid Yuan rate.");
+    if (!confirm(`Apply new prices calculated at ${rate.toLocaleString()} MMK/¥?\n\nOriginal selling prices will be preserved so you can restore them anytime, and historical buying cost stays frozen.`)) return;
+    try {
+      const res = await Core.applyRepriceByYuanRate({ newYuanRate: rate, inStockOnly, typeFilter });
+      appSettings = Core.getSettings();
+      renderInventoryTable();
+      renderPosCatalog();
+      renderAnalyticsDashboard();
+      await previewReprice();
+      alert(`✅ Repriced ${res.updatedCount} SKU(s)!\nChanges saved locally and queued for Supabase sync.`);
+    } catch (err) {
+      alert("❌ Reprice failed: " + err.message);
+    }
+  }
+
+  async function restoreOriginalPricesUI() {
+    const inStockOnly = document.getElementById('rpInStockOnly').checked;
+    const typeFilter = document.getElementById('rpTypeFilter').value;
+    const scopeText = typeFilter === 'All' ? 'matching' : `"${typeFilter}"`;
+    if (!confirm(`Restore original baseline selling & wholesale prices for ${scopeText} items${inStockOnly ? ' (in-stock only)' : ''}?`)) return;
+    try {
+      const res = await Core.restoreOriginalPrices({ inStockOnly, typeFilter });
+      renderInventoryTable();
+      renderPosCatalog();
+      renderAnalyticsDashboard();
+      if (document.getElementById('rpNewYuanRate').value) await previewReprice();
+      alert(`↩️ Restored original prices for ${res.restoredCount} SKU(s).`);
+    } catch (err) {
+      alert("❌ Restore failed: " + err.message);
+    }
+  }
+
+</script>
 
   <!-- Supabase JS Client SDK -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -19,7 +96,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Mini-M POS">
   <link rel="apple-touch-icon" href="logo.png">
-  <script src="core.js?v=2"></script>
+  <script src="core.js?v=3"></script>
 
 
   <style>
@@ -689,6 +766,7 @@
         </label>
       </div>
       <div style="display: flex; gap: 6px;">
+        <button class="btn btn-warning btn-sm" onclick="openRepriceModal()" title="Reprice stock by new Yuan rate while keeping original cost & price">💱 Reprice Stock</button>
         <button class="btn btn-primary btn-sm" onclick="openNewProductModal()">➕ Single Variant SKU</button>
         <button class="btn btn-success btn-sm" onclick="openBulkMatrixModal()">📦 Bulk Matrix Intake (Shipment Mode)</button>
       </div>
@@ -4745,6 +4823,65 @@ document.addEventListener("click", (e) => {
     
     <div style="text-align: right; margin-top: 12px;">
       <button class="btn" style="background:#ccc;" onclick="closeModal('itemHistoryModal')">Close</button>
+    </div>
+  </div>
+</div>
+
+
+<!-- Reprice Stock by New Yuan Rate Modal -->
+<div id="repriceModal" class="modal-overlay">
+  <div class="modal-card" style="max-width: 780px;">
+    <div class="modal-header">
+      <h3>💱 Reprice Stock by New Yuan Rate</h3>
+      <button class="close-btn" onclick="closeModal('repriceModal')">&times;</button>
+    </div>
+
+    <p style="font-size:12px; color:#555; margin-top:0;">
+      Historical buying cost (<code>YuanRate</code>, <code>CargoFee</code>, <code>TotalCapital</code>) stays frozen for accurate Gross Profit. Original selling prices are saved once so you can always restore them later.
+    </p>
+
+    <div style="display:grid; grid-template-columns: 1fr 1fr 1fr auto; gap:8px; align-items:end;">
+      <div>
+        <label style="margin-top:0;">New Yuan Rate (MMK):</label>
+        <input type="number" id="rpNewYuanRate" placeholder="e.g. 700">
+      </div>
+      <div>
+        <label style="margin-top:0;">Category Filter:</label>
+        <select id="rpTypeFilter"></select>
+      </div>
+      <div>
+        <label style="display:flex; align-items:center; gap:5px; margin:0 0 8px 0; font-size:12px; cursor:pointer;">
+          <input type="checkbox" id="rpInStockOnly" checked style="width:auto; margin:0;">
+          <b>In-stock items only</b>
+        </label>
+      </div>
+      <button type="button" class="btn btn-secondary btn-sm" style="height:36px;" onclick="previewReprice()">🔍 Preview</button>
+    </div>
+
+    <div id="rpSummary" style="font-size:12px; font-weight:bold; color:#0d5c75; margin:10px 0 6px 0;"></div>
+
+    <div style="overflow-x:auto; max-height:300px; border:1px solid #ddd; border-radius:6px;">
+      <table class="data-table" style="margin:0;">
+        <thead>
+          <tr>
+            <th>SKU / Item</th>
+            <th style="text-align:center;">Stock</th>
+            <th style="text-align:right;">Orig. Price</th>
+            <th style="text-align:right;">Current</th>
+            <th style="text-align:right;">New Price</th>
+            <th style="text-align:right;">New WS</th>
+          </tr>
+        </thead>
+        <tbody id="rpPreviewBody">
+          <tr><td colspan="6" style="text-align:center; color:#888; padding:16px;">Enter a new Yuan rate and click <b>Preview</b>.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div style="display:flex; gap:8px; margin-top:14px; flex-wrap:wrap;">
+      <button type="button" class="btn btn-primary" style="flex:1;" onclick="applyReprice()">✅ Apply New Prices</button>
+      <button type="button" class="btn btn-warning" onclick="restoreOriginalPricesUI()">↩️ Restore Original Prices</button>
+      <button type="button" class="btn" style="background:#ccc;" onclick="closeModal('repriceModal')">Close</button>
     </div>
   </div>
 </div>
