@@ -9,80 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Padauk:wght@400;700&family=Segoe+UI:wght@400;600;700&display=swap" rel="stylesheet">
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js">
-    function openRepriceModal() {
-      document.getElementById("rpNewYuanRate").value = appSettings.DefaultYuanRate || 620;
-      const types = ["All", ...(appSettings.ProductTypes || [])];
-      document.getElementById("rpTypeFilter").innerHTML = types.map(t => `<option value="${t}">${t === "All" ? "All Categories" : t}</option>`).join("");
-      document.getElementById("rpInStockOnly").checked = true;
-      document.getElementById("rpSummary").innerText = "";
-      document.getElementById("rpPreviewBody").innerHTML = `<tr><td colspan="4" style="text-align:center; color:#888; padding:14px;">Enter a rate and tap <b>Preview</b>.</td></tr>`;
-      document.getElementById("repriceModal").style.display = "flex";
-    }
-
-    async function previewReprice() {
-      const rate = parseFloat(document.getElementById("rpNewYuanRate").value);
-      const inStockOnly = document.getElementById("rpInStockOnly").checked;
-      const typeFilter = document.getElementById("rpTypeFilter").value;
-      const tbody = document.getElementById("rpPreviewBody");
-      const summary = document.getElementById("rpSummary");
-      try {
-        const rows = await Core.previewRepriceByYuanRate({ newYuanRate: rate, inStockOnly, typeFilter });
-        const changed = rows.filter(r => r.Changed).length;
-        summary.innerText = `${rows.length} SKU(s) • ${changed} will change at ${rate.toLocaleString()} MMK/¥.`;
-        if (rows.length === 0) {
-          tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; color:#888; padding:14px;">No matching items with Buying Yuan > 0.</td></tr>`;
-          return;
-        }
-        tbody.innerHTML = rows.map(r => `
-          <tr style="${r.Changed ? "background:#fffaf0;" : ""}">
-            <td><b>${r.ProductID}</b><br><span style="font-size:10px; color:#555;">${r.Name_MM} • Stock ${r.Stock}</span></td>
-            <td style="text-align:right; color:#666;">${Number(r.OriginalSellingPrice).toLocaleString()}</td>
-            <td style="text-align:right;">${Number(r.OldSellingPrice).toLocaleString()}</td>
-            <td style="text-align:right; font-weight:bold; color:var(--primary);">${Number(r.NewSellingPrice).toLocaleString()}</td>
-          </tr>
-        `).join("");
-      } catch (err) {
-        alert("❌ " + err.message);
-      }
-    }
-
-    async function applyReprice() {
-      const rate = parseFloat(document.getElementById("rpNewYuanRate").value);
-      const inStockOnly = document.getElementById("rpInStockOnly").checked;
-      const typeFilter = document.getElementById("rpTypeFilter").value;
-      if (!rate || rate <= 0) return alert("Please enter a valid Yuan rate.");
-      if (!confirm(`Apply new prices at ${rate.toLocaleString()} MMK/¥?\n\nOriginal prices stay saved for restore, and historical buying cost stays frozen.`)) return;
-      try {
-        const res = await Core.applyRepriceByYuanRate({ newYuanRate: rate, inStockOnly, typeFilter });
-        appSettings = Core.getSettings();
-        renderInventoryTable();
-        renderPosCatalog();
-        renderAnalytics();
-        await previewReprice();
-        alert(`✅ Repriced ${res.updatedCount} SKU(s)!`);
-      } catch (err) {
-        alert("❌ Reprice failed: " + err.message);
-      }
-    }
-
-    async function restoreOriginalPricesUI() {
-      const inStockOnly = document.getElementById("rpInStockOnly").checked;
-      const typeFilter = document.getElementById("rpTypeFilter").value;
-      if (!confirm(`Restore original selling & wholesale prices for ${typeFilter === "All" ? "matching" : typeFilter} items${inStockOnly ? " (in-stock only)" : ""}?`)) return;
-      try {
-        const res = await Core.restoreOriginalPrices({ inStockOnly, typeFilter });
-        renderInventoryTable();
-        renderPosCatalog();
-        renderAnalytics();
-        if (document.getElementById("rpNewYuanRate").value) await previewReprice();
-        alert(`↩️ Restored original prices for ${res.restoredCount} SKU(s).`);
-      } catch (err) {
-        alert("❌ Restore failed: " + err.message);
-      }
-    }
-
-</script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <meta name="theme-color" content="#e65c00">
   <link rel="manifest" href="manifest.json">
@@ -3437,7 +3364,81 @@
         `;
       }).join("");
     }
-  </script>
+  
+    function openRepriceModal() {
+      document.getElementById("rpNewYuanRate").value = appSettings.DefaultYuanRate || 620;
+      const types = ["All", ...(appSettings.ProductTypes || [])];
+      document.getElementById("rpTypeFilter").innerHTML = types.map(t => `<option value="${t}">${t === "All" ? "All Categories" : t}</option>`).join("");
+      document.getElementById("rpInStockOnly").checked = true;
+      document.getElementById("rpSummary").innerText = "";
+      document.getElementById("rpPreviewBody").innerHTML = `<tr><td colspan="4" style="text-align:center; color:#888; padding:14px;">Enter a rate and tap <b>Preview</b>.</td></tr>`;
+      document.getElementById("repriceModal").style.display = "flex";
+    }
+
+    async function previewReprice() {
+      const rate = parseFloat(document.getElementById("rpNewYuanRate").value);
+      const inStockOnly = document.getElementById("rpInStockOnly").checked;
+      const typeFilter = document.getElementById("rpTypeFilter").value;
+      const tbody = document.getElementById("rpPreviewBody");
+      const summary = document.getElementById("rpSummary");
+      try {
+        const rows = await Core.previewRepriceByYuanRate({ newYuanRate: rate, inStockOnly, typeFilter });
+        const changed = rows.filter(r => r.Changed).length;
+        summary.innerText = `${rows.length} SKU(s) • ${changed} will change at ${rate.toLocaleString()} MMK/¥.`;
+        if (rows.length === 0) {
+          tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; color:#888; padding:14px;">No matching items with Buying Yuan > 0.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = rows.map(r => `
+          <tr style="${r.Changed ? "background:#fffaf0;" : ""}">
+            <td><b>${r.ProductID}</b><br><span style="font-size:10px; color:#555;">${r.Name_MM} • Stock ${r.Stock}</span></td>
+            <td style="text-align:right; color:#666;">${Number(r.OriginalSellingPrice).toLocaleString()}</td>
+            <td style="text-align:right;">${Number(r.OldSellingPrice).toLocaleString()}</td>
+            <td style="text-align:right; font-weight:bold; color:var(--primary);">${Number(r.NewSellingPrice).toLocaleString()}</td>
+          </tr>
+        `).join("");
+      } catch (err) {
+        alert("❌ " + err.message);
+      }
+    }
+
+    async function applyReprice() {
+      const rate = parseFloat(document.getElementById("rpNewYuanRate").value);
+      const inStockOnly = document.getElementById("rpInStockOnly").checked;
+      const typeFilter = document.getElementById("rpTypeFilter").value;
+      if (!rate || rate <= 0) return alert("Please enter a valid Yuan rate.");
+      if (!confirm(`Apply new prices at ${rate.toLocaleString()} MMK/¥?\n\nOriginal prices stay saved for restore, and historical buying cost stays frozen.`)) return;
+      try {
+        const res = await Core.applyRepriceByYuanRate({ newYuanRate: rate, inStockOnly, typeFilter });
+        appSettings = Core.getSettings();
+        renderInventoryTable();
+        renderPosCatalog();
+        renderAnalytics();
+        await previewReprice();
+        alert(`✅ Repriced ${res.updatedCount} SKU(s)!`);
+      } catch (err) {
+        alert("❌ Reprice failed: " + err.message);
+      }
+    }
+
+    async function restoreOriginalPricesUI() {
+      const inStockOnly = document.getElementById("rpInStockOnly").checked;
+      const typeFilter = document.getElementById("rpTypeFilter").value;
+      if (!confirm(`Restore original selling & wholesale prices for ${typeFilter === "All" ? "matching" : typeFilter} items${inStockOnly ? " (in-stock only)" : ""}?`)) return;
+      try {
+        const res = await Core.restoreOriginalPrices({ inStockOnly, typeFilter });
+        renderInventoryTable();
+        renderPosCatalog();
+        renderAnalytics();
+        if (document.getElementById("rpNewYuanRate").value) await previewReprice();
+        alert(`↩️ Restored original prices for ${res.restoredCount} SKU(s).`);
+      } catch (err) {
+        alert("❌ Restore failed: " + err.message);
+      }
+    }
+
+
+</script>
 
   <!-- ===================================================================== -->
   <!-- MODAL: REPRICE STOCK BY NEW YUAN RATE -->
