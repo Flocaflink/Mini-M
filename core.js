@@ -1246,6 +1246,130 @@
     return db;
   }
 
+
+  // =========================================================================
+  // CUSTOMER RESOLUTION & MERGE (Single Source of Truth)
+  // =========================================================================
+  function buildCustomerMap(customers) {
+    return new Map((customers || []).map(c => [String(c.CustomerID || "").trim(), c]));
+  }
+
+  function resolveOrderCustomer(order, customerMap) {
+    const cid = String(order?.CustomerID || "").trim();
+    const cust = cid && customerMap ? customerMap.get(cid) : null;
+    if (cust) {
+      return {
+        CustomerID: cust.CustomerID,
+        FullName: cust.FullName || order?.CustomerName || "Unknown Customer",
+        Phone: cust.Phone || order?.Phone || "",
+        DefaultAddress: cust.DefaultAddress || "",
+        TownshipCity: cust.TownshipCity || "",
+        isLinked: true
+      };
+    }
+    return {
+      CustomerID: cid,
+      FullName: order?.CustomerName || (cid ? `ID: ${cid}` : "Unknown Customer"),
+      Phone: order?.Phone || "",
+      DefaultAddress: order?.DeliveryAddress || "",
+      TownshipCity: order?.TownshipCity || "",
+      isLinked: false
+    };
+  }
+
+  async function mergeCustomers(primaryId, duplicateId) {
+    const pId = String(primaryId || "").trim();
+    const dId = String(duplicateId || "").trim();
+    if (!pId || !dId) throw new Error("Both primary and duplicate customer IDs are required.");
+    if (pId === dId) throw new Error("Cannot merge a customer profile with itself.");
+
+    const [customers, orders] = await Promise.all([
+      dbGetAll("customers"),
+      dbGetAll("orders")
+    ]);
+
+    const primary = customers.find(c => c.CustomerID === pId);
+    const duplicate = customers.find(c => c.CustomerID === dId);
+    if (!primary) throw new Error("Primary customer profile not found.");
+    if (!duplicate) throw new Error("Duplicate customer profile not found.");
+
+    const timestamp = new Date().toISOString();
+
+    // Combine remarks/aliases so old duplicate names remain searchable
+    const remarkParts = [];
+    if (primary.Remark && primary.Remark.trim()) remarkParts.push(primary.Remark.trim());
+    if (duplicate.FullName && duplicate.FullName.trim() && duplicate.FullName.trim().toLowerCase() !== (primary.FullName || "").trim().toLowerCase()) {
+      remarkParts.push(`Merged: ${duplicate.FullName.trim()}`);
+    }
+    if (duplicate.Remark && duplicate.Remark.trim() && !remarkParts.includes(duplicate.Remark.trim())) {
+      remarkParts.push(duplicate.Remark.trim());
+    }
+
+    const updatedPrimary = {
+      ...primary,
+      Phone: (primary.Phone || "").trim() || (duplicate.Phone || "").trim(),
+      TownshipCity: (primary.TownshipCity || "").trim() || (duplicate.TownshipCity || "").trim(),
+      DefaultAddress: (primary.DefaultAddress || "").trim() || (duplicate.DefaultAddress || "").trim(),
+      Remark: remarkParts.join(" | "),
+      _syncStatus: "pending_upload"
+    };
+
+    // Reassign all orders from duplicateId -> primaryId
+    const reassignedOrders = [];
+    const mergedAllOrders = orders.map(o => {
+      if (o.CustomerID === dId) {
+        const updated = {
+          ...o,
+          CustomerID: pId,
+          CustomerName: updatedPrimary.FullName,
+          Phone: updatedPrimary.Phone,
+          LastModified: timestamp,
+          _syncStatus: "pending_upload"
+        };
+        reassignedOrders.push(updated);
+        return updated;
+      }
+      return o;
+    });
+
+    const stats = computeCustomerStats(pId, mergedAllOrders);
+    updatedPrimary.TotalSpend = stats.totalSpend;
+    updatedPrimary.LastOrderDate = stats.lastOrderDate || primary.LastOrderDate || duplicate.LastOrderDate || timestamp;
+
+    // Single IndexedDB transaction: update primary, reassign orders, delete duplicate
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(["customers", "orders"], "readwrite");
+      const cStore = tx.objectStore("customers");
+      const oStore = tx.objectStore("orders");
+
+      cStore.put(updatedPrimary);
+      reassignedOrders.forEach(o => oStore.put(o));
+      cStore.delete(dId);
+
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = (e) => reject(e.target.error);
+    });
+
+    // Delete duplicate from Supabase so future pulls never restore it
+    let deletedInCloud = false;
+    if (supabaseClient && navigator.onLine) {
+      const { error } = await supabaseClient.from("customers").delete().eq("customer_id", dId);
+      if (!error) deletedInCloud = true;
+      else console.warn("Supabase duplicate delete failed:", error);
+      await pushPendingToSupabase();
+    }
+
+    callbacks.onCustomersChange();
+    callbacks.onOrdersChange();
+    await emitSyncState();
+
+    return {
+      primary: updatedPrimary,
+      reassignedCount: reassignedOrders.length,
+      deletedInCloud
+    };
+  }
+
   global.Core = {
     KEYS,
     DEFAULT_SETTINGS,
@@ -1287,6 +1411,9 @@
     calculatePricing,
     calculateDiscount,
     computeCustomerStats,
-    computeAnalytics
+    computeAnalytics,
+    buildCustomerMap,
+    resolveOrderCustomer,
+    mergeCustomers
   };
 })(window);
