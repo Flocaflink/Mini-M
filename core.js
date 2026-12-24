@@ -700,7 +700,14 @@
         tx.oncomplete = () => { callbacks.onOrdersChange(); };
       })
       .on("postgres_changes", { event: "*", schema: "public", table: "customers" }, payload => {
-        if (!payload.new || !db) return;
+        if (!db) return;
+        if (payload.eventType === "DELETE" && payload.old && payload.old.customer_id) {
+          const txDel = db.transaction("customers", "readwrite");
+          txDel.objectStore("customers").delete(payload.old.customer_id);
+          txDel.oncomplete = () => { callbacks.onCustomersChange(); };
+          return;
+        }
+        if (!payload.new || !payload.new.customer_id) return;
         const tx = db.transaction("customers", "readwrite");
         const store = tx.objectStore("customers");
         const req = store.get(payload.new.customer_id);
@@ -742,33 +749,46 @@
     isSyncingToSupabase = true;
 
     try {
-      const [products, orders, customers] = await Promise.all([
+      const [products, orders, customers, settingsRows] = await Promise.all([
         dbGetAll("products"),
         dbGetAll("orders"),
-        dbGetAll("customers")
+        dbGetAll("customers"),
+        dbGetAll("settings")
       ]);
 
+      const CHUNK_SIZE = 200;
       const unsavedProds = products.filter(p => p._syncStatus === "pending_upload");
       const unsavedOrders = orders.filter(o => o._syncStatus === "pending_upload");
       const unsavedCusts = customers.filter(c => c._syncStatus === "pending_upload");
+      const hasUnsavedSettings = settingsRows.some(s => s._syncStatus === "pending_upload");
 
-      if (unsavedProds.length > 0) {
-        const { error } = await supabaseClient.from("products").upsert(unsavedProds.map(mapProductToSb));
-        if (!error) await markAllAsSynced("products", unsavedProds);
+      for (let i = 0; i < unsavedProds.length; i += CHUNK_SIZE) {
+        const chunk = unsavedProds.slice(i, i + CHUNK_SIZE);
+        const { error } = await supabaseClient.from("products").upsert(chunk.map(mapProductToSb));
+        if (error) { console.warn("Products chunk push error:", error); break; }
+        await markAllAsSynced("products", chunk);
       }
 
-      if (unsavedOrders.length > 0) {
-        const { error } = await supabaseClient.from("orders").upsert(unsavedOrders.map(mapOrderToSb));
-        if (!error) await markAllAsSynced("orders", unsavedOrders);
+      for (let i = 0; i < unsavedOrders.length; i += CHUNK_SIZE) {
+        const chunk = unsavedOrders.slice(i, i + CHUNK_SIZE);
+        const { error } = await supabaseClient.from("orders").upsert(chunk.map(mapOrderToSb));
+        if (error) { console.warn("Orders chunk push error:", error); break; }
+        await markAllAsSynced("orders", chunk);
       }
 
-      if (unsavedCusts.length > 0) {
-        const payload = unsavedCusts.map(c => {
+      for (let i = 0; i < unsavedCusts.length; i += CHUNK_SIZE) {
+        const chunk = unsavedCusts.slice(i, i + CHUNK_SIZE);
+        const payload = chunk.map(c => {
           const stats = computeCustomerStats(c.CustomerID, orders);
           return mapCustomerToSb({ ...c, TotalSpend: stats.totalSpend });
         });
         const { error } = await supabaseClient.from("customers").upsert(payload);
-        if (!error) await markAllAsSynced("customers", unsavedCusts);
+        if (error) { console.warn("Customers chunk push error:", error); break; }
+        await markAllAsSynced("customers", chunk);
+      }
+
+      if (hasUnsavedSettings) {
+        await pushSettingsToSupabase();
       }
 
       await emitSyncState();
@@ -1051,6 +1071,9 @@
       const tx = db.transaction("settings", "readwrite");
       const sStore = tx.objectStore("settings");
       Object.keys(settings).forEach(k => {
+        if (k === "OriginalPriceBackups" && (typeof settings[k] !== "object" || settings[k] === null || Array.isArray(settings[k]))) {
+          return;
+        }
         appSettings[k] = settings[k];
         sStore.put({ key: k, value: settings[k], _syncStatus: "synced" });
       });
@@ -1080,6 +1103,8 @@
 
     const todayStr = new Date().toISOString().slice(0, 10);
     const settingsToBackup = { ...appSettings, LastSheetsBackupDate: todayStr };
+    // Exclude OriginalPriceBackups from Sheets (stored safely as JSONB in Supabase; would exceed Sheets 50k char cell limit)
+    delete settingsToBackup.OriginalPriceBackups;
 
     const payload = {
       products: products.map(cleanRecordForSync),
