@@ -1060,6 +1060,7 @@
 
       <div id="mcMergeSection" style="background:#f0f4f8; border:1px solid #cbd5e0; border-radius:6px; padding:8px; margin-bottom:8px;">
         <label style="margin:0 0 4px 0; color:#2b6cb0;">🔀 Merge Duplicate Into This Profile:</label>
+        <input type="text" id="mcMergeSearch" placeholder="🔍 Search duplicate by name or phone..." oninput="filterMobileMergeCustomerOptions()" style="margin-top:0; margin-bottom:6px; padding:6px 8px; font-size:12px;">
         <div style="display:flex; gap:6px; align-items:center;">
           <select id="mcMergeSelect" style="flex:1; margin-top:0; padding:6px; font-size:12px;"></select>
           <button type="button" class="btn btn-warning btn-sm" onclick="mergeMobileCustomer()" style="white-space:nowrap;">🔀 Merge</button>
@@ -1114,7 +1115,8 @@
       <input type="hidden" id="eoCustId">
 
       <div style="background:#f0f4f8; border:1px solid #cbd5e0; border-radius:6px; padding:7px 8px; margin-bottom:6px;">
-        <label style="margin:0 0 3px 0; color:#2b6cb0;">🔄 Switch Linked Customer:</label>
+        <label style="margin:0 0 4px 0; color:#2b6cb0;">🔄 Switch Linked Customer:</label>
+        <input type="text" id="eoCustomerSwitchSearch" placeholder="🔍 Search customer by name or phone..." oninput="filterMobileEditOrderCustomerOptions()" style="margin-top:0; margin-bottom:5px; padding:6px 8px; font-size:12px;">
         <select id="eoCustomerSwitchSelect" onchange="handleMobileEditOrderCustomerSwitch(this.value)" style="margin-top:0; padding:6px; font-size:12px;"></select>
       </div>
       <div class="grid-2">
@@ -2695,6 +2697,35 @@
       });
     }
 
+    function filterMobileEditOrderCustomerOptions() {
+      const switchEl = document.getElementById("eoCustomerSwitchSelect");
+      const searchEl = document.getElementById("eoCustomerSwitchSearch");
+      if (!switchEl) return;
+      const q = (searchEl?.value || "").toLowerCase().trim();
+      const list = window._cachedMobSwitchCustomers || [];
+      const currentId = document.getElementById("eoCustId")?.value || "";
+      const resolved = window._cachedMobSwitchResolved || {};
+
+      const filtered = q
+        ? list.filter(c => `${c.FullName || ""} ${c.Phone || ""} ${c.Remark || ""} ${c.CustomerID || ""}`.toLowerCase().includes(q))
+        : list;
+
+      let html = filtered.map(c =>
+        `<option value="${c.CustomerID}" ${c.CustomerID === currentId ? "selected" : ""}>${c.FullName}${c.Phone ? " (" + c.Phone + ")" : ""} — ${c.CustomerID}</option>`
+      ).join("");
+
+      if (!q && !resolved.isLinked && resolved.CustomerID) {
+        html = `<option value="${resolved.CustomerID}" ${resolved.CustomerID === currentId ? "selected" : ""}>${resolved.FullName} (Legacy ID)</option>` + html;
+      } else if (filtered.length === 0) {
+        html = `<option value="">-- No matching customers --</option>`;
+      }
+
+      switchEl.innerHTML = html;
+      if (q && filtered.length === 1) {
+        switchEl.value = filtered[0].CustomerID;
+      }
+    }
+
     async function handleMobileEditOrderCustomerSwitch(newCustId) {
       if (!newCustId) return;
       const customers = await dbGetAll("customers");
@@ -2720,16 +2751,11 @@
       document.getElementById("eoCustName").value = resolved.FullName || "";
       document.getElementById("eoPhone").value = resolved.Phone || "";
 
-      const switchEl = document.getElementById("eoCustomerSwitchSelect");
-      if (switchEl) {
-        const sorted = [...customers].sort((a, b) => (a.FullName || "").localeCompare(b.FullName || ""));
-        switchEl.innerHTML = sorted.map(c =>
-          `<option value="${c.CustomerID}" ${c.CustomerID === resolved.CustomerID ? "selected" : ""}>${c.FullName}${c.Phone ? " (" + c.Phone + ")" : ""} — ${c.CustomerID}</option>`
-        ).join("");
-        if (!resolved.isLinked && resolved.CustomerID) {
-          switchEl.insertAdjacentHTML("afterbegin", `<option value="${resolved.CustomerID}" selected>${resolved.FullName} (Legacy ID)</option>`);
-        }
-      }
+      window._cachedMobSwitchCustomers = [...customers].sort((a, b) => (a.FullName || "").localeCompare(b.FullName || ""));
+      window._cachedMobSwitchResolved = resolved;
+      const switchSearchEl = document.getElementById("eoCustomerSwitchSearch");
+      if (switchSearchEl) switchSearchEl.value = "";
+      filterMobileEditOrderCustomerOptions();
       document.getElementById("eoTownship").value = o.TownshipCity || "";
       document.getElementById("eoAddress").value = o.DeliveryAddress || "";
       document.getElementById("eoRemark").value = o.Remark || "";
@@ -3016,14 +3042,33 @@
 
       const mergeSec = document.getElementById("mcMergeSection");
       const mergeSel = document.getElementById("mcMergeSelect");
+      const mergeSearch = document.getElementById("mcMergeSearch");
       if (mergeSec && mergeSel) {
         mergeSec.style.display = "block";
-        const others = customers.filter(x => x.CustomerID !== c.CustomerID).sort((a, b) => (a.FullName || "").localeCompare(b.FullName || ""));
-        mergeSel.innerHTML = `<option value="">-- Pick duplicate to absorb --</option>` +
-          others.map(x => `<option value="${x.CustomerID}">${x.FullName}${x.Phone ? " (" + x.Phone + ")" : ""} — ${x.CustomerID}</option>`).join("");
+        window._cachedMobMergeCustomers = customers
+          .filter(x => x.CustomerID !== c.CustomerID)
+          .sort((a, b) => (a.FullName || "").localeCompare(b.FullName || ""));
+        if (mergeSearch) mergeSearch.value = "";
+        filterMobileMergeCustomerOptions();
       }
 
       document.getElementById("customerModal").style.display = "flex";
+    }
+
+    function filterMobileMergeCustomerOptions() {
+      const mergeSel = document.getElementById("mcMergeSelect");
+      const mergeSearch = document.getElementById("mcMergeSearch");
+      if (!mergeSel) return;
+      const q = (mergeSearch?.value || "").toLowerCase().trim();
+      const list = window._cachedMobMergeCustomers || [];
+      const filtered = q
+        ? list.filter(x => `${x.FullName || ""} ${x.Phone || ""} ${x.Remark || ""} ${x.CustomerID || ""}`.toLowerCase().includes(q))
+        : list;
+      const placeholder = q
+        ? `-- ${filtered.length} match${filtered.length === 1 ? "" : "es"} found --`
+        : `-- Pick duplicate to absorb --`;
+      mergeSel.innerHTML = `<option value="">${placeholder}</option>` +
+        filtered.map(x => `<option value="${x.CustomerID}">${x.FullName}${x.Phone ? " (" + x.Phone + ")" : ""} — ${x.CustomerID}</option>`).join("");
     }
 
     async function mergeMobileCustomer() {
