@@ -1622,57 +1622,19 @@
     // -------------------------------------------------------------------------
     // MATH & SKU HELPERS (Desktop Parity)
     // -------------------------------------------------------------------------
-    async function generateNextSalesIdMobile() {
-      return generateTimestampIdMobile("S");
-    }
 
-    async function generateNextCustomerIdMobile() {
-      return generateTimestampIdMobile("C");
-    }
 
-    async function generateNextItemCodeMobile() {
-      return generateTimestampIdMobile("I");
-    }
+
+
+
 
     // Unified Mobile Timestamp Generator
-    function generateTimestampIdMobile(prefix) {
-      const now = new Date();
-      const yy = String(now.getFullYear()).slice(-2);
-      const mm = String(now.getMonth() + 1).padStart(2, '0');
-      const dd = String(now.getDate()).padStart(2, '0');
-      const hh = String(now.getHours()).padStart(2, '0');
-      const min = String(now.getMinutes()).padStart(2, '0');
-      const ss = String(now.getSeconds()).padStart(2, '0');
-      // 2-digit random entropy to prevent exact-second collisions
-      const rand = Math.floor(Math.random() * 90 + 10); 
-      
-      return `${prefix}${yy}${mm}${dd}-${hh}${min}${ss}-${rand}`;
-    }
-
-    function roundUpToThousand(num) {
-      if (!num || num <= 0) return 0;
-      return Math.ceil(num / 1000) * 1000;
-    }
 
 
-    function cleanColorCode(colorText) {
-      const map = {
-        "ပန်း": "PNK", "pink": "PNK",
-        "ဝါ": "YEL", "yellow": "YEL",
-        "ပြာ": "BLU", "blue": "BLU",
-        "ခဲ": "GRY", "grey": "GRY", "gray": "GRY",
-        "ဖြူ": "WHT", "white": "WHT",
-        "နီ": "RED", "red": "RED",
-        "စိမ်း": "GRN", "green": "GRN",
-        "နက်": "BLK", "black": "BLK",
-        "လိမ္မော်": "ORG", "orange": "ORG",
-        "ခရမ်း": "PUR", "purple": "PUR",
-        "ကြား": "STR", "striped": "STR",
-        "ပွင့်": "FLR", "floral": "FLR"
-      };
-      const normalized = String(colorText).toLowerCase().trim();
-      return map[normalized] || String(colorText).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3) || 'DEF';
-    }
+
+
+
+
 
     function autoGenerateSingleSku() {
       const code = document.getElementById("mProdItemCode").value.trim() || "I000000";
