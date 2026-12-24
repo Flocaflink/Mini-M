@@ -2063,37 +2063,16 @@
 
 
 
-  async function generateNextSalesId() {
-    return generateTimestampId("S");
-  }
 
-  async function generateNextItemCode() {
-    return generateTimestampId("I");
-  }
 
-  async function generateNextCustomerId() {
-    return generateTimestampId("C");
-  }
+
+
+
 
   // Unified Timestamp Generator
-  function generateTimestampId(prefix) {
-    const now = new Date();
-    const yy = String(now.getFullYear()).slice(-2);
-    const mm = String(now.getMonth() + 1).padStart(2, '0');
-    const dd = String(now.getDate()).padStart(2, '0');
-    const hh = String(now.getHours()).padStart(2, '0');
-    const min = String(now.getMinutes()).padStart(2, '0');
-    const ss = String(now.getSeconds()).padStart(2, '0');
-    // 2-digit random entropy to prevent exact-second collisions
-    const rand = Math.floor(Math.random() * 90 + 10); 
-    
-    return `${prefix}${yy}${mm}${dd}-${hh}${min}${ss}-${rand}`;
-  }
 
-  function roundUpToThousand(num) {
-    if (!num || num <= 0) return 0;
-    return Math.ceil(num / 1000) * 1000;
-  }
+
+
 
   
 
@@ -2597,24 +2576,7 @@ document.addEventListener("click", (e) => {
     return select.value;
   }
 
-  function cleanColorCode(colorText) {
-    const map = {
-      "ပန်း": "PNK", "pink": "PNK",
-      "ဝါ": "YEL", "yellow": "YEL",
-      "ပြာ": "BLU", "blue": "BLU",
-      "ခဲ": "GRY", "grey": "GRY", "gray": "GRY",
-      "ဖြူ": "WHT", "white": "WHT",
-      "နီ": "RED", "red": "RED",
-      "စိမ်း": "GRN", "green": "GRN",
-      "နက်": "BLK", "black": "BLK",
-      "လိမ္မော်": "ORG", "orange": "ORG",
-      "ခရမ်း": "PUR", "purple": "PUR",
-      "ကြား": "STR", "striped": "STR",
-      "ပွင့်": "FLR", "floral": "FLR"
-    };
-    const normalized = String(colorText).toLowerCase().trim();
-    return map[normalized] || String(colorText).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3) || 'DEF';
-  }
+
 
   function autoGenerateSku() {
     if (isEditMode) return;
@@ -3003,33 +2965,7 @@ document.addEventListener("click", (e) => {
     }
   }
 
-async function fetchFullTablePaged(tableName) {
-    const PAGE_SIZE = 1000;
-    let allRows = [];
-    let from = 0;
-    let hasMore = true;
 
-    while (hasMore) {
-      const to = from + PAGE_SIZE - 1;
-      const { data, error } = await supabaseClient
-        .from(tableName)
-        .select("*")
-        .range(from, to);
-
-      if (error) throw new Error(`${tableName} fetch error: ${error.message}`);
-      if (!data || data.length === 0) {
-        hasMore = false;
-      } else {
-        allRows = allRows.concat(data);
-        if (data.length < PAGE_SIZE) {
-          hasMore = false;
-        } else {
-          from += PAGE_SIZE;
-        }
-      }
-    }
-    return allRows;
-  }
 
 
 
@@ -4432,9 +4368,7 @@ async function fetchFullTablePaged(tableName) {
     document.body.className = '';
   }
   
-  function getGasEndpointUrl() {
-    return localStorage.getItem("gas_endpoint_url") || "";
-  }
+
 
   async function testGasEndpointConnection() {
     const url = (document.getElementById("cfgGasUrlInput")?.value || Core.getGasEndpointUrl()).trim();
@@ -4448,123 +4382,7 @@ async function fetchFullTablePaged(tableName) {
     }
   }
 
-  async function runDailyAutoBackupCheck() {
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const lastBackupDate = localStorage.getItem(KEY_LAST_DAILY_BACKUP);
 
-    // 1. Already completed today -> skip silently
-    if (lastBackupDate === todayStr) {
-      return;
-    }
-
-    const gasUrl = getGasEndpointUrl();
-    if (!gasUrl) {
-      isAutoBackupSkipped = true;
-      autoBackupSkipReason = "Google Apps Script Web App URL is not configured in Settings";
-      updateUnsavedChangesBadge();
-      return;
-    }
-
-    if (!navigator.onLine) {
-      isAutoBackupSkipped = true;
-      autoBackupSkipReason = "Device is currently offline";
-      updateUnsavedChangesBadge();
-      return;
-    }
-
-    try {
-      const [products, orders, customers] = await Promise.all([
-        dbGetAll("products"),
-        dbGetAll("orders"),
-        dbGetAll("customers")
-      ]);
-
-      // 2. Safeguard: Prevent wiping if local database is completely empty
-      if (products.length === 0 && orders.length === 0) {
-        isAutoBackupSkipped = true;
-        autoBackupSkipReason = "Local catalog has 0 records (empty database protection)";
-        updateUnsavedChangesBadge();
-        return;
-      }
-
-      // 3. Safeguard: Compare against last known cloud counts if available
-      const rawCached = localStorage.getItem(KEY_KNOWN_CLOUD_COUNTS);
-      if (rawCached) {
-        try {
-          const cached = JSON.parse(rawCached);
-          if (cached.products && products.length < cached.products) {
-            isAutoBackupSkipped = true;
-            autoBackupSkipReason = `Local products count (${products.length}) is less than cloud records (${cached.products})`;
-            updateUnsavedChangesBadge();
-            return;
-          }
-          if (cached.orders && orders.length < cached.orders) {
-            isAutoBackupSkipped = true;
-            autoBackupSkipReason = `Local orders count (${orders.length}) is less than cloud records (${cached.orders})`;
-            updateUnsavedChangesBadge();
-            return;
-          }
-        } catch (parseErr) {
-          console.warn("Could not parse cached cloud counts", parseErr);
-        }
-      }
-
-      // 4. Dispatch non-blocking silent backup POST
-      console.log("30-Second timer: Dispatching daily auto-backup to Google Sheets...");
-      const payload = {
-        products: products.map(cleanRecordForSync),
-        orders: orders.map(cleanRecordForSync),
-        customers: customers.map(c => {
-          const custOrders = orders.filter(o => o.CustomerID === c.CustomerID && o.Status !== "Cancelled");
-          c.TotalSpend = custOrders.reduce((sum, o) => sum + (Number(o.TotalAmount) || 0), 0);
-          return cleanRecordForSync(c);
-        }),
-        settings: appSettings
-      };
-
-      const response = await fetch(gasUrl, {
-        method: "POST",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify(payload)
-      });
-
-      const res = await response.json();
-      if (res.status === "success") {
-        localStorage.setItem(KEY_LAST_DAILY_BACKUP, todayStr);
-        localStorage.setItem(KEY_KNOWN_CLOUD_COUNTS, JSON.stringify({
-          products: products.length,
-          orders: orders.length,
-          customers: customers.length
-        }));
-
-        await markAllAsSynced("products", products);
-        await markAllAsSynced("orders", orders);
-        await markAllAsSynced("customers", customers);
-
-        // Mark settings store as synced to resolve lingering unsaved count
-        const sTx = db.transaction("settings", "readwrite");
-        const sStore = sTx.objectStore("settings");
-        for (let [k, v] of Object.entries(appSettings)) {
-          sStore.put({ key: k, value: v, _syncStatus: "synced" });
-        }
-        await new Promise(r => { sTx.oncomplete = r; });
-
-        isAutoBackupSkipped = false;
-        autoBackupSkipReason = "";
-        await updateUnsavedChangesBadge();
-        console.log("✅ Daily auto-backup completed successfully.");
-      } else {
-        isAutoBackupSkipped = true;
-        autoBackupSkipReason = res.message || "Google Apps Script returned an error";
-        updateUnsavedChangesBadge();
-      }
-    } catch (err) {
-      console.warn("Daily auto-backup failed:", err);
-      isAutoBackupSkipped = true;
-      autoBackupSkipReason = err.message || "Network error";
-      updateUnsavedChangesBadge();
-    }
-  }
 
   async function downloadFromGoogleSheets() {
     const counts = await Core.getUnsavedCounts();
@@ -4587,31 +4405,7 @@ async function fetchFullTablePaged(tableName) {
     }
   }
 
-  async function smartMergeCollection(storeName, keyField, cloudItems) {
-    const localItems = await dbGetAll(storeName);
-    const localMap = new Map(localItems.map(item => [item[keyField], item]));
 
-    const tx = db.transaction(storeName, "readwrite");
-    const store = tx.objectStore(storeName);
-
-    for (let cloudItem of cloudItems) {
-      const key = cloudItem[keyField];
-      const local = localMap.get(key);
-
-      if (!local) {
-        cloudItem._syncStatus = "synced";
-        store.put(cloudItem);
-      } else if (local._syncStatus !== "pending_upload") {
-        cloudItem._syncStatus = "synced";
-        store.put(cloudItem);
-      }
-    }
-
-    return new Promise((resolve, reject) => {
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => reject(tx.error);
-    });
-  }
 
   async function uploadToGoogleSheets() {
     if (!Core.getGasEndpointUrl()) {
@@ -4631,27 +4425,7 @@ async function fetchFullTablePaged(tableName) {
     }
   }
 
-  async function markAllAsSynced(storeName, items) {
-  const keyField = storeName === "products" ? "ProductID" : (storeName === "orders" ? "SalesID" : "CustomerID");
-  const tx = db.transaction(storeName, "readwrite");
-  const store = tx.objectStore(storeName);
 
-  for (let item of items) {
-    const req = store.get(item[keyField]);
-    req.onsuccess = () => {
-      const current = req.result;
-      // Only mark synced if no newer edit occurred while uploading
-      if (current && current.LastModified === item.LastModified) {
-        current._syncStatus = "synced";
-        store.put(current);
-      }
-    };
-  }
-
-  return new Promise((resolve) => {
-    tx.oncomplete = () => resolve(true);
-  });
-}
 
   function setAnalyticsPeriod(period, el) {
     activeAnalyticsPeriod = period;
