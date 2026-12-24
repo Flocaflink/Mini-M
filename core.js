@@ -34,7 +34,8 @@
     PaidStatuses: ["Paid", "Unpaid"],
     SupabaseUrl: "",
     SupabaseAnonKey: "",
-    LastSheetsBackupDate: ""
+    LastSheetsBackupDate: "",
+    OriginalPriceBackups: {}
   };
 
   let db = null;
@@ -1370,6 +1371,172 @@
     };
   }
 
+
+  // =========================================================================
+  // REPRICE STOCK BY NEW YUAN RATE (Option 1: Keep Original Cost & Baseline)
+  // =========================================================================
+  function getOriginalPriceBackup(product) {
+    const backups = (appSettings && appSettings.OriginalPriceBackups && typeof appSettings.OriginalPriceBackups === "object")
+      ? appSettings.OriginalPriceBackups
+      : {};
+    const entry = backups[product.ProductID];
+    const origSell = (product.OriginalSellingPrice !== undefined && product.OriginalSellingPrice !== null && Number(product.OriginalSellingPrice) > 0)
+      ? Number(product.OriginalSellingPrice)
+      : (entry && Number(entry.selling) > 0 ? Number(entry.selling) : null);
+    const origWs = (product.OriginalWholesalePrice !== undefined && product.OriginalWholesalePrice !== null && Number(product.OriginalWholesalePrice) > 0)
+      ? Number(product.OriginalWholesalePrice)
+      : (entry && Number(entry.wholesale) > 0 ? Number(entry.wholesale) : null);
+    return { origSell, origWs };
+  }
+
+  async function previewRepriceByYuanRate({ newYuanRate, inStockOnly = true, typeFilter = "All" } = {}) {
+    const rate = parseFloat(newYuanRate);
+    if (!rate || rate <= 0) throw new Error("Please enter a valid positive Yuan rate.");
+
+    const products = await dbGetAll("products");
+    const rows = [];
+
+    for (const p of products) {
+      if (inStockOnly && (Number(p.Stock) || 0) <= 0) continue;
+      if (typeFilter && typeFilter !== "All" && p.Type !== typeFilter) continue;
+
+      const buyingYuan = parseFloat(p.BuyingYuan) || 0;
+      if (buyingYuan <= 0) continue; // Cannot reprice by Yuan rate without BuyingYuan
+
+      const calc = calculatePricing({
+        buyingYuan,
+        supplierPct: p.SupplierPct || 0,
+        yuanRate: rate,
+        cargoFee: p.CargoFee || appSettings.DefaultCargoFee || 2500
+      });
+
+      const oldSell = Number(p.SellingPrice) || 0;
+      const oldWs = Number(p.WholesalePrice) || 0;
+      const newSell = calc.sellingPriceSuggested;
+      const newWs = calc.wholesaleSuggested;
+      const { origSell, origWs } = getOriginalPriceBackup(p);
+
+      rows.push({
+        ProductID: p.ProductID,
+        Name_MM: p.Name_MM || p.ProductID,
+        Type: p.Type || "",
+        Size: p.Size || "",
+        Stock: Number(p.Stock) || 0,
+        BuyingYuan: buyingYuan,
+        OriginalSellingPrice: origSell !== null ? origSell : oldSell,
+        OriginalWholesalePrice: origWs !== null ? origWs : oldWs,
+        OldSellingPrice: oldSell,
+        OldWholesalePrice: oldWs,
+        NewSellingPrice: newSell,
+        NewWholesalePrice: newWs,
+        Changed: (newSell !== oldSell) || (newWs !== oldWs)
+      });
+    }
+
+    return rows;
+  }
+
+  async function applyRepriceByYuanRate({ newYuanRate, inStockOnly = true, typeFilter = "All" } = {}) {
+    const rows = await previewRepriceByYuanRate({ newYuanRate, inStockOnly, typeFilter });
+    if (rows.length === 0) return { updatedCount: 0, skippedCount: 0 };
+
+    const products = await dbGetAll("products");
+    const pMap = new Map(products.map(p => [p.ProductID, p]));
+    const backups = { ...(appSettings.OriginalPriceBackups || {}) };
+    const timestamp = new Date().toISOString();
+
+    let updatedCount = 0;
+    const toPut = [];
+
+    for (const r of rows) {
+      const p = pMap.get(r.ProductID);
+      if (!p) continue;
+
+      // Save original selling prices ONCE so repeated rate jumps don't overwrite the true baseline
+      const { origSell, origWs } = getOriginalPriceBackup(p);
+      const lockedOrigSell = origSell !== null ? origSell : (Number(p.SellingPrice) || 0);
+      const lockedOrigWs = origWs !== null ? origWs : (Number(p.WholesalePrice) || 0);
+
+      if (!backups[p.ProductID]) {
+        backups[p.ProductID] = { selling: lockedOrigSell, wholesale: lockedOrigWs };
+      }
+
+      if (r.Changed || p.OriginalSellingPrice === undefined) {
+        p.OriginalSellingPrice = lockedOrigSell;
+        p.OriginalWholesalePrice = lockedOrigWs;
+        p.SellingPrice = r.NewSellingPrice;
+        p.WholesalePrice = r.NewWholesalePrice;
+        // Historical YuanRate, CargoFee, TotalCapital stay frozen for accurate Gross Profit!
+        p.LastModified = timestamp;
+        p._syncStatus = "pending_upload";
+        toPut.push(p);
+        updatedCount++;
+      }
+    }
+
+    if (toPut.length > 0) {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction("products", "readwrite");
+        const store = tx.objectStore("products");
+        toPut.forEach(p => store.put(p));
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = (e) => reject(e.target.error);
+      });
+    }
+
+    await persistUpdatedSettings({ OriginalPriceBackups: backups });
+    callbacks.onProductsChange();
+    await emitSyncState();
+    pushPendingToSupabase();
+
+    return { updatedCount, totalScanned: rows.length };
+  }
+
+  async function restoreOriginalPrices({ inStockOnly = false, typeFilter = "All" } = {}) {
+    const products = await dbGetAll("products");
+    const backups = { ...(appSettings.OriginalPriceBackups || {}) };
+    const timestamp = new Date().toISOString();
+    const toPut = [];
+
+    for (const p of products) {
+      if (inStockOnly && (Number(p.Stock) || 0) <= 0) continue;
+      if (typeFilter && typeFilter !== "All" && p.Type !== typeFilter) continue;
+
+      const { origSell, origWs } = getOriginalPriceBackup(p);
+      if (origSell === null && origWs === null) continue;
+
+      let changed = false;
+      if (origSell !== null && Number(p.SellingPrice) !== origSell) {
+        p.SellingPrice = origSell;
+        changed = true;
+      }
+      if (origWs !== null && Number(p.WholesalePrice) !== origWs) {
+        p.WholesalePrice = origWs;
+        changed = true;
+      }
+      if (changed) {
+        p.LastModified = timestamp;
+        p._syncStatus = "pending_upload";
+        toPut.push(p);
+      }
+    }
+
+    if (toPut.length > 0) {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction("products", "readwrite");
+        const store = tx.objectStore("products");
+        toPut.forEach(p => store.put(p));
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = (e) => reject(e.target.error);
+      });
+    }
+
+    callbacks.onProductsChange();
+    await emitSyncState();
+    pushPendingToSupabase();
+    return { restoredCount: toPut.length };
+  }
+
   global.Core = {
     KEYS,
     DEFAULT_SETTINGS,
@@ -1414,6 +1581,10 @@
     computeAnalytics,
     buildCustomerMap,
     resolveOrderCustomer,
-    mergeCustomers
+    mergeCustomers,
+    getOriginalPriceBackup,
+    previewRepriceByYuanRate,
+    applyRepriceByYuanRate,
+    restoreOriginalPrices
   };
 })(window);
