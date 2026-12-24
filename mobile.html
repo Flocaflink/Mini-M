@@ -2651,28 +2651,6 @@ async function saveMobileEditedOrder() {
 
     function closeModal(id) { document.getElementById(id).style.display = "none"; }
 
-) {
-      let hasChanges = false;
-      for (const [k, v] of Object.entries(newRates)) {
-        if (v !== undefined && v !== null && appSettings[k] !== v) {
-          appSettings[k] = v;
-          hasChanges = true;
-        }
-      }
-
-      if (hasChanges && db) {
-        const tx = db.transaction("settings", "readwrite");
-        const store = tx.objectStore("settings");
-        for (const [k, v] of Object.entries(appSettings)) {
-          store.put({ key: k, value: v, _syncStatus: "pending_upload" });
-        }
-        await new Promise(r => { tx.oncomplete = r; });
-        applySettingsUI();
-        updateBadge();
-        pushSettingsToSupabase();
-      }
-    }
-
 
 
 
