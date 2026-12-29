@@ -1927,7 +1927,12 @@
     if (posPay) {
       const curVal = posPay.value;
       posPay.innerHTML = paymentMethods.map(p => `<option value="${p}">${p}</option>`).join('');
-      if (curVal && [...posPay.options].some(o => o.value === curVal)) posPay.value = curVal;
+      if (curVal && [...posPay.options].some(o => o.value === curVal)) {
+        posPay.value = curVal;
+      } else {
+        const codOpt = [...posPay.options].find(o => o.value.toLowerCase() === "cod");
+        if (codOpt) posPay.value = codOpt.value;
+      }
     }
     const eoPay = document.getElementById("eoPaymentType");
     if (eoPay) {
@@ -1939,8 +1944,16 @@
     const posDelivery = document.getElementById("posDeliveryName");
     if (posDelivery) {
       const curVal = posDelivery.value;
-      posDelivery.innerHTML = deliveryServices.map(d => `<option value="${d}">${d}</option>`).join('');
-      if (curVal && [...posDelivery.options].some(o => o.value === curVal)) posDelivery.value = curVal;
+      const posDeliveryList = deliveryServices.some(d => d.toLowerCase() === "not assigned")
+        ? deliveryServices
+        : ["Not assigned", ...deliveryServices];
+      posDelivery.innerHTML = posDeliveryList.map(d => `<option value="${d}">${d}</option>`).join('');
+      if (curVal && [...posDelivery.options].some(o => o.value === curVal)) {
+        posDelivery.value = curVal;
+      } else {
+        const naOpt = [...posDelivery.options].find(o => o.value.toLowerCase() === "not assigned");
+        if (naOpt) posDelivery.value = naOpt.value;
+      }
     }
     const eoDelivery = document.getElementById("eoDeliveryName");
     if (eoDelivery) {
@@ -1953,7 +1966,12 @@
     if (posPaid) {
       const curVal = posPaid.value;
       posPaid.innerHTML = paidStatuses.map(p => `<option value="${p}">${p}</option>`).join('');
-      if (curVal && [...posPaid.options].some(o => o.value === curVal)) posPaid.value = curVal;
+      if (curVal && [...posPaid.options].some(o => o.value === curVal)) {
+        posPaid.value = curVal;
+      } else {
+        const unpaidOpt = [...posPaid.options].find(o => o.value.toLowerCase() === "unpaid");
+        if (unpaidOpt) posPaid.value = unpaidOpt.value;
+      }
     }
     const eoPaid = document.getElementById("eoPaidStatus");
     if (eoPaid) {
@@ -3156,6 +3174,21 @@ document.addEventListener("click", (e) => {
       document.getElementById('orderRemark').value = '';
       document.getElementById('custBoundId').value = '';
       document.getElementById('custLookupBadge').style.display = 'none';
+      const delSel = document.getElementById('posDeliveryName');
+      if (delSel) {
+        const m = [...delSel.options].find(o => o.value.toLowerCase() === 'not assigned');
+        if (m) delSel.value = m.value;
+      }
+      const paySel = document.getElementById('orderPaymentType');
+      if (paySel) {
+        const m = [...paySel.options].find(o => o.value.toLowerCase() === 'cod');
+        if (m) paySel.value = m.value;
+      }
+      const paidSel = document.getElementById('orderPaidStatus');
+      if (paidSel) {
+        const m = [...paidSel.options].find(o => o.value.toLowerCase() === 'unpaid');
+        if (m) paidSel.value = m.value;
+      }
 
       renderPosCatalog();
       renderInventoryTable();
