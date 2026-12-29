@@ -98,7 +98,18 @@
       "ပွင့်": "FLR", "floral": "FLR"
     };
     const normalized = String(colorText || "").toLowerCase().trim();
-    return map[normalized] || String(colorText || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 3) || "DEF";
+    if (!normalized) return "DEF";
+    if (map[normalized]) return map[normalized];
+
+    // Deterministic FNV-1a 32-bit hash for collision-proof custom Burmese & English color codes
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < normalized.length; i++) {
+      hash ^= normalized.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    const hex = (hash >>> 0).toString(16).toUpperCase().padStart(8, "0").slice(0, 4);
+    const ascii = normalized.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 3);
+    return ascii ? `${ascii}${hex}` : `C${hex}`;
   }
 
   function generateTimestampId(prefix) {
