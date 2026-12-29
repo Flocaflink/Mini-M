@@ -1479,16 +1479,24 @@
         invSizeChips.innerHTML = sizes.map(s => `<div class="chip ${s === activeInvSize ? 'active' : ''}" onclick="setInvSize('${s}', this)">${s === 'All' ? 'All Sizes' : s}</div>`).join("");
       }
 
-      const setOptions = (id, list) => {
+      const setOptions = (id, list, defaultVal = "") => {
         const el = document.getElementById(id);
         if (!el) return;
         const cur = el.value;
         el.innerHTML = list.map(v => `<option value="${v}">${v}</option>`).join("");
-        if (cur && [...el.options].some(o => o.value === cur)) el.value = cur;
+        if (cur && [...el.options].some(o => o.value === cur)) {
+          el.value = cur;
+        } else if (defaultVal) {
+          const match = [...el.options].find(o => o.value.toLowerCase() === defaultVal.toLowerCase());
+          if (match) el.value = match.value;
+        }
       };
-      setOptions("cDeliverySelect", couriers);
-      setOptions("cPaymentSelect", payments);
-      setOptions("cPaidStatus", paidStatuses);
+      const checkoutCouriers = couriers.some(d => d.toLowerCase() === "not assigned")
+        ? couriers
+        : ["Not assigned", ...couriers];
+      setOptions("cDeliverySelect", checkoutCouriers, "Not assigned");
+      setOptions("cPaymentSelect", payments, "COD");
+      setOptions("cPaidStatus", paidStatuses, "Unpaid");
       setOptions("bmType", appSettings.ProductTypes || []);
 
       const reg = appSettings.RegularProfitMargin || 33;
@@ -2066,6 +2074,21 @@
         unbindMobileCustomer(true);
         document.getElementById("cCustName").value = "";
         document.getElementById("cOrderRemark").value = "";
+        const delSel = document.getElementById("cDeliverySelect");
+        if (delSel) {
+          const m = [...delSel.options].find(o => o.value.toLowerCase() === "not assigned");
+          if (m) delSel.value = m.value;
+        }
+        const paySel = document.getElementById("cPaymentSelect");
+        if (paySel) {
+          const m = [...paySel.options].find(o => o.value.toLowerCase() === "cod");
+          if (m) paySel.value = m.value;
+        }
+        const paidSel = document.getElementById("cPaidStatus");
+        if (paidSel) {
+          const m = [...paidSel.options].find(o => o.value.toLowerCase() === "unpaid");
+          if (m) paidSel.value = m.value;
+        }
         closeModal("checkoutModal");
         renderPosCatalog();
         renderInventoryTable();
