@@ -323,6 +323,16 @@
     });
   }
 
+  function dbGet(storeName, key) {
+    return new Promise((resolve) => {
+      if (!db || key === undefined || key === null || key === "") return resolve(null);
+      const tx = db.transaction(storeName, "readonly");
+      const req = tx.objectStore(storeName).get(key);
+      req.onsuccess = (e) => resolve(e.target.result || null);
+      req.onerror = () => resolve(null);
+    });
+  }
+
   function dbPut(storeName, record) {
     return new Promise((resolve, reject) => {
       if (!db) return reject(new Error("Database not initialized"));
@@ -1599,6 +1609,41 @@
     return btDevice ? (btDevice.name || "Bluetooth Printer") : "";
   }
 
+  function hasSavedThermalPrinter() {
+    return !!(btDevice && btDevice.gatt);
+  }
+
+  async function findWritableCharacteristic(device) {
+    const server = await device.gatt.connect();
+    const services = await server.getPrimaryServices();
+    for (const svc of services) {
+      const chars = await svc.getCharacteristics();
+      for (const ch of chars) {
+        if (ch.properties.writeWithoutResponse || ch.properties.write) {
+          return ch;
+        }
+      }
+    }
+    return null;
+  }
+
+  async function reconnectThermalPrinter() {
+    if (isThermalPrinterConnected()) {
+      return { name: getThermalPrinterName() };
+    }
+    if (!btDevice || !btDevice.gatt) {
+      throw new Error("NO_SAVED_DEVICE");
+    }
+    const foundChar = await findWritableCharacteristic(btDevice);
+    if (!foundChar) {
+      try { btDevice.gatt.disconnect(); } catch (e) {}
+      throw new Error("No writable print characteristic found on reconnect.");
+    }
+    btCharacteristic = foundChar;
+    await emitSyncState();
+    return { name: getThermalPrinterName() };
+  }
+
   async function connectThermalPrinter() {
     if (!navigator.bluetooth) {
       throw new Error("Web Bluetooth is not supported in this browser. Use Chrome on Android (HTTPS).");
@@ -1650,17 +1695,21 @@
     emitSyncState();
   }
 
-  async function writeBleChunks(dataBytes, chunkSize = 120) {
+  let isPrintingThermal = false;
+
+  async function writeBleChunks(dataBytes, chunkSize = null) {
     if (!isThermalPrinterConnected()) throw new Error("Thermal printer is not connected.");
-    for (let i = 0; i < dataBytes.length; i += chunkSize) {
-      const slice = dataBytes.slice(i, i + chunkSize);
-      if (btCharacteristic.properties.writeWithoutResponse && btCharacteristic.writeValueWithoutResponse) {
+    const canWriteNoResp = !!(btCharacteristic.properties.writeWithoutResponse && btCharacteristic.writeValueWithoutResponse);
+    const step = chunkSize || (canWriteNoResp ? 240 : 120);
+    const delayMs = canWriteNoResp ? 3 : 6;
+    for (let i = 0; i < dataBytes.length; i += step) {
+      const slice = dataBytes.slice(i, i + step);
+      if (canWriteNoResp) {
         await btCharacteristic.writeValueWithoutResponse(slice);
       } else {
         await btCharacteristic.writeValue(slice);
       }
-      // Tiny pause prevents overflowing budget printer BLE buffers
-      await new Promise(r => setTimeout(r, 12));
+      if (delayMs > 0) await new Promise(r => setTimeout(r, delayMs));
     }
   }
 
@@ -1702,9 +1751,12 @@
     return raster;
   }
 
-  async function printElementToThermal(element, { widthDots = 576, feedLines = 4, autoCut = true, threshold = 165 } = {}) {
+  async function printElementToThermal(element, { widthDots = 576, feedLines = 3, autoCut = true, threshold = 165 } = {}) {
     if (!isThermalPrinterConnected()) {
       throw new Error("NOT_CONNECTED");
+    }
+    if (isPrintingThermal) {
+      throw new Error("PRINT_IN_PROGRESS");
     }
     if (typeof global.html2canvas === "undefined") {
       throw new Error("html2canvas library is missing.");
@@ -1713,77 +1765,83 @@
       throw new Error("Receipt element not found.");
     }
 
-    // Clone receipt into a clean offscreen white container at exact 80mm dot width (576px)
-    const wrapper = document.createElement("div");
-    wrapper.style.position = "fixed";
-    wrapper.style.left = "-9999px";
-    wrapper.style.top = "0";
-    wrapper.style.width = `${widthDots}px`;
-    wrapper.style.background = "#ffffff";
-    wrapper.style.color = "#000000";
-    wrapper.style.padding = "16px 20px";
-    wrapper.style.fontFamily = "'Segoe UI', 'Padauk', Arial, sans-serif";
-    wrapper.style.fontSize = "22px";
-    wrapper.style.lineHeight = "1.4";
-    wrapper.style.boxSizing = "border-box";
-
-    const clone = element.cloneNode(true);
-    clone.style.display = "block";
-    clone.style.visibility = "visible";
-    clone.style.position = "static";
-    clone.style.width = "100%";
-    clone.style.maxWidth = "none";
-    clone.querySelectorAll("table").forEach(t => {
-      t.style.width = "100%";
-      t.style.fontSize = "20px";
-      t.style.borderCollapse = "collapse";
-    });
-    clone.querySelectorAll("th, td").forEach(cell => {
-      cell.style.padding = "5px 2px";
-    });
-    clone.querySelectorAll("img").forEach(img => {
-      img.style.maxHeight = "90px";
-    });
-
-    wrapper.appendChild(clone);
-    document.body.appendChild(wrapper);
-
-    let canvas;
+    isPrintingThermal = true;
     try {
-      canvas = await global.html2canvas(wrapper, {
-        scale: 1,
-        width: widthDots,
-        backgroundColor: "#ffffff",
-        useCORS: true
+      // Clone receipt into a clean offscreen white container at exact 80mm dot width (576px)
+      const wrapper = document.createElement("div");
+      wrapper.style.position = "fixed";
+      wrapper.style.left = "-9999px";
+      wrapper.style.top = "0";
+      wrapper.style.width = `${widthDots}px`;
+      wrapper.style.background = "#ffffff";
+      wrapper.style.color = "#000000";
+      wrapper.style.padding = "10px 18px";
+      wrapper.style.fontFamily = "'Segoe UI', 'Padauk', Arial, sans-serif";
+      wrapper.style.fontSize = "21px";
+      wrapper.style.lineHeight = "1.28";
+      wrapper.style.boxSizing = "border-box";
+
+      const clone = element.cloneNode(true);
+      clone.style.display = "block";
+      clone.style.visibility = "visible";
+      clone.style.position = "static";
+      clone.style.width = "100%";
+      clone.style.maxWidth = "none";
+      clone.querySelectorAll("table").forEach(t => {
+        t.style.width = "100%";
+        t.style.fontSize = "19px";
+        t.style.borderCollapse = "collapse";
       });
+      clone.querySelectorAll("th, td").forEach(cell => {
+        cell.style.padding = "3px 2px";
+      });
+      clone.querySelectorAll("img").forEach(img => {
+        img.style.maxHeight = "75px";
+      });
+
+      wrapper.appendChild(clone);
+      document.body.appendChild(wrapper);
+
+      let canvas;
+      try {
+        canvas = await global.html2canvas(wrapper, {
+          scale: 1,
+          width: widthDots,
+          backgroundColor: "#ffffff",
+          useCORS: true,
+          logging: false
+        });
+      } finally {
+        document.body.removeChild(wrapper);
+      }
+
+      // Ensure canvas width is exact multiple of 8 for ESC/POS raster
+      const targetW = Math.floor(canvas.width / 8) * 8;
+      let printCanvas = canvas;
+      if (canvas.width !== targetW) {
+        printCanvas = document.createElement("canvas");
+        printCanvas.width = targetW;
+        printCanvas.height = canvas.height;
+        const pctx = printCanvas.getContext("2d");
+        pctx.fillStyle = "#ffffff";
+        pctx.fillRect(0, 0, targetW, canvas.height);
+        pctx.drawImage(canvas, 0, 0);
+      }
+
+      const initCmd = new Uint8Array([0x1B, 0x40]); // ESC @
+      const rasterCmd = canvasToEscPosRaster(printCanvas, threshold);
+      const feedCmd = new Uint8Array([0x1B, 0x64, Math.max(0, Math.min(10, feedLines))]); // ESC d n
+      const cutCmd = autoCut ? new Uint8Array([0x1D, 0x56, 0x42, 0x00]) : new Uint8Array([]); // GS V 66 0
+
+      await writeBleChunks(initCmd);
+      await writeBleChunks(rasterCmd);
+      await writeBleChunks(feedCmd);
+      if (cutCmd.length > 0) await writeBleChunks(cutCmd);
+
+      return true;
     } finally {
-      document.body.removeChild(wrapper);
+      isPrintingThermal = false;
     }
-
-    // Ensure canvas width is exact multiple of 8 for ESC/POS raster
-    const targetW = Math.floor(canvas.width / 8) * 8;
-    let printCanvas = canvas;
-    if (canvas.width !== targetW) {
-      printCanvas = document.createElement("canvas");
-      printCanvas.width = targetW;
-      printCanvas.height = canvas.height;
-      const pctx = printCanvas.getContext("2d");
-      pctx.fillStyle = "#ffffff";
-      pctx.fillRect(0, 0, targetW, canvas.height);
-      pctx.drawImage(canvas, 0, 0);
-    }
-
-    const initCmd = new Uint8Array([0x1B, 0x40]); // ESC @
-    const rasterCmd = canvasToEscPosRaster(printCanvas, threshold);
-    const feedCmd = new Uint8Array([0x1B, 0x64, Math.max(0, Math.min(10, feedLines))]); // ESC d n
-    const cutCmd = autoCut ? new Uint8Array([0x1D, 0x56, 0x42, 0x00]) : new Uint8Array([]); // GS V 66 0
-
-    await writeBleChunks(initCmd);
-    await writeBleChunks(rasterCmd);
-    await writeBleChunks(feedCmd);
-    if (cutCmd.length > 0) await writeBleChunks(cutCmd);
-
-    return true;
   }
 
   global.Core = {
@@ -1794,6 +1852,7 @@
     getSettings,
     getSupabaseClient: () => supabaseClient,
     dbGetAll,
+    dbGet,
     dbPut,
     smartMergeCollection,
     markAllAsSynced,
@@ -1838,6 +1897,8 @@
     // Thermal Printer (Web Bluetooth ESC/POS)
     isThermalPrinterConnected,
     getThermalPrinterName,
+    hasSavedThermalPrinter,
+    reconnectThermalPrinter,
     connectThermalPrinter,
     disconnectThermalPrinter,
     printElementToThermal
