@@ -19,7 +19,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Mini-M POS">
   <link rel="apple-touch-icon" href="logo.png">
-  <script src="core.js?v=5"></script>
+  <script src="core.js?v=7"></script>
 
 
   <style>
@@ -489,6 +489,7 @@
     <div class="sync-controls" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
       <span id="supabaseStatusBadge" class="status-badge" style="background: #e2e8f0; color: #475569;">⚡ Deltabase: Connecting...</span>
       <span id="syncStatus" class="status-badge badge-synced">⚡ All Synced</span>
+      <button id="headerPrinterBtn" class="btn btn-sm" style="background: #e2e8f0; color: #475569; border: 1px solid #cbd5e1;" onclick="toggleHeaderPrinter()" title="Connect / Disconnect Thermal Printer">🖨️ Printer</button>
       <button class="btn btn-sm" style="background: #2b6cb0; color: white;" onclick="openStoreSettingsModal()" title="Store Defaults, Backup & Sync">⚙️ Settings</button>
     </div>
   </div>
@@ -672,7 +673,7 @@
         <div style="display: flex; gap: 8px; margin-top: 15px; flex-wrap: wrap;">
           <button class="btn btn-primary" style="flex: 1;" onclick="submitOrderIntake()">💾 Complete Sale</button>
           <button class="btn btn-success" onclick="openVoucherModal(lastSavedOrder)">📸 Generate Voucher</button>
-          <button class="btn btn-secondary" onclick="printReceipt()">🖨️ Print Slip</button>
+          <button class="btn btn-secondary" onclick="printReceipt(this)">🖨️ Print Slip</button>
         </div>
       </div>
     </div>
@@ -1823,6 +1824,7 @@
       }
       if (btnUpload) btnUpload.innerText = "☁️ Upload Sheets";
     }
+    updateThermalPrinterStatusUI();
   }
 
   window.addEventListener("DOMContentLoaded", async () => {
@@ -3385,7 +3387,7 @@ document.addEventListener("click", (e) => {
             <div class="action-btn-group">
               <button class="btn btn-warning btn-sm" onclick='openEditOrderModal("${o.SalesID}")'>✏️ Edit</button>
               <button class="btn btn-success btn-sm" onclick='openVoucherModal(${JSON.stringify(o).replace(/'/g, "&apos;")})'>📸 Voucher</button>
-              <button class="btn btn-secondary btn-sm" onclick="reprintSlip('${o.SalesID}')">🖨️ Slip</button>
+              <button class="btn btn-secondary btn-sm" onclick="reprintSlip('${o.SalesID}', this)">🖨️ Slip</button>
             </div>
           </td>
         </tr>
@@ -4468,25 +4470,62 @@ document.addEventListener("click", (e) => {
     }
   }
 
-    function printReceipt() {
+  function printReceipt(btnEl = null) {
     if (!lastSavedOrder) return alert("Please complete a sale first.");
-    renderReceiptSlip(lastSavedOrder);
+    renderReceiptSlip(lastSavedOrder, btnEl);
   }
 
-  async function reprintSlip(salesId) {
-    const orders = await dbGetAll("orders");
-    const o = orders.find(x => x.SalesID === salesId);
-    if (o) renderReceiptSlip(o);
+  async function reprintSlip(salesId, btnEl = null) {
+    const o = await Core.dbGet("orders", salesId);
+    if (o) renderReceiptSlip(o, btnEl);
   }
 
   function updateThermalPrinterStatusUI() {
+    const connected = Core.isThermalPrinterConnected();
+    const name = connected ? Core.getThermalPrinterName() : '';
     const el = document.getElementById('thermalPrinterStatus');
-    if (!el) return;
-    if (Core.isThermalPrinterConnected()) {
-      el.innerHTML = `<span style="color:var(--success); font-weight:bold;">✅ Connected: ${Core.getThermalPrinterName()}</span>`;
-    } else {
-      el.innerText = 'Not connected (falls back to normal print dialog).';
+    if (el) {
+      if (connected) {
+        el.innerHTML = `<span style="color:var(--success); font-weight:bold;">✅ Connected: ${name}</span>`;
+      } else {
+        el.innerText = 'Not connected (falls back to normal print dialog).';
+      }
     }
+    const hdrBtn = document.getElementById('headerPrinterBtn');
+    if (hdrBtn) {
+      if (connected) {
+        hdrBtn.style.background = '#d4edda';
+        hdrBtn.style.color = '#155724';
+        hdrBtn.style.borderColor = '#c3e6cb';
+        hdrBtn.innerText = '🖨️ Connected';
+        hdrBtn.title = `Connected: ${name} (Click to disconnect)`;
+      } else {
+        hdrBtn.style.background = '#e2e8f0';
+        hdrBtn.style.color = '#475569';
+        hdrBtn.style.borderColor = '#cbd5e1';
+        hdrBtn.innerText = '🖨️ Printer';
+        hdrBtn.title = 'Thermal Printer Disconnected (Click to connect)';
+      }
+    }
+  }
+
+  async function toggleHeaderPrinter() {
+    if (Core.isThermalPrinterConnected()) {
+      if (confirm(`Disconnect thermal printer (${Core.getThermalPrinterName()})?`)) {
+        disconnectThermalPrinterUI();
+      }
+      return;
+    }
+    if (Core.hasSavedThermalPrinter()) {
+      try {
+        await Core.reconnectThermalPrinter();
+        updateThermalPrinterStatusUI();
+        return;
+      } catch (e) {
+        console.warn('Silent reconnect failed, opening picker:', e);
+      }
+    }
+    await connectThermalPrinterUI();
   }
 
   async function connectThermalPrinterUI() {
@@ -4509,57 +4548,97 @@ document.addEventListener("click", (e) => {
     updateThermalPrinterStatusUI();
   }
 
-  async function renderReceiptSlip(o) {
-    const customers = await dbGetAll("customers");
-    const live = Core.resolveOrderCustomer(o, Core.buildCustomerMap(customers));
-    const subtotal = o.Subtotal || (o.ItemList || []).reduce((sum, i) => sum + (i.Subtotal || 0), 0);
-    const discountAmount = Number(o.DiscountAmount) || 0;
+  let isPrintingReceiptDesktop = false;
 
-    document.getElementById('slipSalesId').innerText = o.SalesID;
-    document.getElementById('slipDate').innerText = new Date(o.Date).toLocaleString();
-    document.getElementById('slipCustName').innerText = live.FullName;
-    document.getElementById('slipPhone').innerText = live.Phone || 'N/A';
-    document.getElementById('slipDeliveryName').innerText = o.DeliveryName || 'Not assigned';
-    document.getElementById('slipAddress').innerText = `${o.DeliveryAddress || ''}${o.TownshipCity ? ', ' + o.TownshipCity : ''}` || '-';
-    document.getElementById('slipPaymentType').innerText = o.PaymentType;
-    document.getElementById('slipPaidStatus').innerText = (o.PaidStatus || 'Unpaid').toUpperCase();
-    document.getElementById('slipSubtotal').innerText = `${Number(subtotal).toLocaleString()} MMK`;
-
-    const slipDiscRow = document.getElementById('slipDiscountRow');
-    if (discountAmount > 0) {
-      slipDiscRow.style.display = 'flex';
-      document.getElementById('slipDiscountLabel').innerText = o.DiscountLabel || 'Discount:';
-      document.getElementById('slipDiscountAmount').innerText = `-${discountAmount.toLocaleString()} MMK`;
-    } else {
-      slipDiscRow.style.display = 'none';
+  async function renderReceiptSlip(o, btnEl = null) {
+    if (isPrintingReceiptDesktop) return;
+    isPrintingReceiptDesktop = true;
+    const origText = btnEl ? btnEl.innerHTML : '';
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.innerHTML = '⏳ Printing...';
     }
+    try {
+      await new Promise(r => setTimeout(r, 16));
+      const cust = o.CustomerID ? await Core.dbGet("customers", o.CustomerID) : null;
+      const live = Core.resolveOrderCustomer(o, cust ? new Map([[cust.CustomerID, cust]]) : new Map());
+      const subtotal = o.Subtotal || (o.ItemList || []).reduce((sum, i) => sum + (i.Subtotal || 0), 0);
+      const discountAmount = Number(o.DiscountAmount) || 0;
 
-    document.getElementById('slipTotalAmount').innerText = `${Number(o.TotalAmount).toLocaleString()} MMK`;
+      document.getElementById('slipSalesId').innerText = o.SalesID;
+      document.getElementById('slipDate').innerText = new Date(o.Date).toLocaleString();
+      document.getElementById('slipCustName').innerText = live.FullName;
+      document.getElementById('slipPhone').innerText = live.Phone || 'N/A';
+      document.getElementById('slipDeliveryName').innerText = o.DeliveryName || 'Not assigned';
+      document.getElementById('slipAddress').innerText = `${o.DeliveryAddress || ''}${o.TownshipCity ? ', ' + o.TownshipCity : ''}` || '-';
+      document.getElementById('slipPaymentType').innerText = o.PaymentType;
+      document.getElementById('slipPaidStatus').innerText = (o.PaidStatus || 'Unpaid').toUpperCase();
+      document.getElementById('slipSubtotal').innerText = `${Number(subtotal).toLocaleString()} MMK`;
 
-    const tbody = document.getElementById('slipItemsBody');
-    const items = o.ItemList || [];
-    tbody.innerHTML = items.map(i => `
-      <tr>
-        <td>${i.Name_MM} (${i.Size})</td>
-        <td style="text-align:center;">${i.Quantity}</td>
-        <td style="text-align:right;">${Number(i.Subtotal).toLocaleString()}</td>
-      </tr>
-    `).join('');
+      const slipDiscRow = document.getElementById('slipDiscountRow');
+      if (discountAmount > 0) {
+        slipDiscRow.style.display = 'flex';
+        document.getElementById('slipDiscountLabel').innerText = o.DiscountLabel || 'Discount:';
+        document.getElementById('slipDiscountAmount').innerText = `-${discountAmount.toLocaleString()} MMK`;
+      } else {
+        slipDiscRow.style.display = 'none';
+      }
 
-    const slipEl = document.getElementById('printReceiptSlip');
-    if (Core.isThermalPrinterConnected()) {
-      try {
-        await Core.printElementToThermal(slipEl);
-        return;
-      } catch (err) {
-        console.warn('Thermal print failed, falling back to window.print():', err);
-        alert('⚠️ Thermal print failed (' + err.message + '). Falling back to normal print dialog.');
+      document.getElementById('slipTotalAmount').innerText = `${Number(o.TotalAmount).toLocaleString()} MMK`;
+
+      const tbody = document.getElementById('slipItemsBody');
+      const items = o.ItemList || [];
+      tbody.innerHTML = items.map(i => `
+        <tr>
+          <td>${i.Name_MM} (${i.Size})</td>
+          <td style="text-align:center;">${i.Quantity}</td>
+          <td style="text-align:right;">${Number(i.Subtotal).toLocaleString()}</td>
+        </tr>
+      `).join('');
+
+      const slipEl = document.getElementById('printReceiptSlip');
+      if (!Core.isThermalPrinterConnected() && Core.hasSavedThermalPrinter()) {
+        try {
+          await Core.reconnectThermalPrinter();
+          updateThermalPrinterStatusUI();
+        } catch (reErr) {
+          console.warn('Auto-reconnect failed:', reErr);
+        }
+      }
+      if (!Core.isThermalPrinterConnected()) {
+        const wantConnect = confirm('Thermal printer is not connected.\n\n• OK = Connect Printer & Print\n• Cancel = Normal Print Dialog');
+        if (wantConnect) {
+          try {
+            await Core.connectThermalPrinter();
+            updateThermalPrinterStatusUI();
+          } catch (connErr) {
+            updateThermalPrinterStatusUI();
+            if (connErr && connErr.name === 'NotFoundError') return;
+            alert('❌ Could not connect (' + connErr.message + '). Falling back to normal print dialog.');
+          }
+        }
+      }
+      if (Core.isThermalPrinterConnected()) {
+        try {
+          await Core.printElementToThermal(slipEl);
+          return;
+        } catch (err) {
+          if (err && err.message === 'PRINT_IN_PROGRESS') return;
+          console.warn('Thermal print failed, falling back to window.print():', err);
+          alert('⚠️ Thermal print failed (' + err.message + '). Falling back to normal print dialog.');
+        }
+      }
+
+      document.body.className = 'printing-slip';
+      window.print();
+      document.body.className = '';
+    } finally {
+      isPrintingReceiptDesktop = false;
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.innerHTML = origText;
       }
     }
-
-    document.body.className = 'printing-slip';
-    window.print();
-    document.body.className = '';
   }
   
 
