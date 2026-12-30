@@ -1573,6 +1573,219 @@
     return { restoredCount: toPut.length };
   }
 
+
+  // =========================================================================
+  // WEB BLUETOOTH 80mm ESC/POS THERMAL PRINTER (Raster Image for Burmese Text)
+  // =========================================================================
+  const BLE_PRINTER_SERVICES = [
+    "000018f0-0000-1000-8000-00805f9b34fb",
+    "0000ffe0-0000-1000-8000-00805f9b34fb",
+    "e7810a71-73ae-499d-8c15-faa9aef0c3f2",
+    "49535343-fe7d-4ae5-8fa9-9fafd205e455",
+    "0000ff00-0000-1000-8000-00805f9b34fb",
+    "0000ae30-0000-1000-8000-00805f9b34fb",
+    "0000af30-0000-1000-8000-00805f9b34fb",
+    "00001800-0000-1000-8000-00805f9b34fb"
+  ];
+
+  let btDevice = null;
+  let btCharacteristic = null;
+
+  function isThermalPrinterConnected() {
+    return !!(btDevice && btDevice.gatt && btDevice.gatt.connected && btCharacteristic);
+  }
+
+  function getThermalPrinterName() {
+    return btDevice ? (btDevice.name || "Bluetooth Printer") : "";
+  }
+
+  async function connectThermalPrinter() {
+    if (!navigator.bluetooth) {
+      throw new Error("Web Bluetooth is not supported in this browser. Use Chrome on Android (HTTPS).");
+    }
+
+    const device = await navigator.bluetooth.requestDevice({
+      acceptAllDevices: true,
+      optionalServices: BLE_PRINTER_SERVICES
+    });
+
+    device.addEventListener("gattserverdisconnected", () => {
+      btCharacteristic = null;
+      emitSyncState();
+    });
+
+    const server = await device.gatt.connect();
+    const services = await server.getPrimaryServices();
+
+    let foundChar = null;
+    for (const svc of services) {
+      const chars = await svc.getCharacteristics();
+      for (const ch of chars) {
+        if (ch.properties.writeWithoutResponse || ch.properties.write) {
+          foundChar = ch;
+          break;
+        }
+      }
+      if (foundChar) break;
+    }
+
+    if (!foundChar) {
+      device.gatt.disconnect();
+      throw new Error("Connected, but no writable print characteristic was found on this printer.");
+    }
+
+    btDevice = device;
+    btCharacteristic = foundChar;
+    await emitSyncState();
+    return { name: getThermalPrinterName() };
+  }
+
+  function disconnectThermalPrinter() {
+    try {
+      if (btDevice && btDevice.gatt && btDevice.gatt.connected) {
+        btDevice.gatt.disconnect();
+      }
+    } catch (e) {}
+    btCharacteristic = null;
+    emitSyncState();
+  }
+
+  async function writeBleChunks(dataBytes, chunkSize = 120) {
+    if (!isThermalPrinterConnected()) throw new Error("Thermal printer is not connected.");
+    for (let i = 0; i < dataBytes.length; i += chunkSize) {
+      const slice = dataBytes.slice(i, i + chunkSize);
+      if (btCharacteristic.properties.writeWithoutResponse && btCharacteristic.writeValueWithoutResponse) {
+        await btCharacteristic.writeValueWithoutResponse(slice);
+      } else {
+        await btCharacteristic.writeValue(slice);
+      }
+      // Tiny pause prevents overflowing budget printer BLE buffers
+      await new Promise(r => setTimeout(r, 12));
+    }
+  }
+
+  function canvasToEscPosRaster(canvas, threshold = 165) {
+    const width = canvas.width;
+    const height = canvas.height;
+    const bytesPerRow = Math.ceil(width / 8);
+    const ctx = canvas.getContext("2d");
+    const imgData = ctx.getImageData(0, 0, width, height).data;
+
+    // GS v 0 m xL xH yL yH d1...dk
+    const header = [
+      0x1D, 0x76, 0x30, 0x00,
+      bytesPerRow & 0xFF, (bytesPerRow >> 8) & 0xFF,
+      height & 0xFF, (height >> 8) & 0xFF
+    ];
+
+    const raster = new Uint8Array(header.length + bytesPerRow * height);
+    raster.set(header, 0);
+
+    let offset = header.length;
+    for (let y = 0; y < height; y++) {
+      for (let bx = 0; bx < bytesPerRow; bx++) {
+        let byte = 0;
+        for (let bit = 0; bit < 8; bit++) {
+          const x = bx * 8 + bit;
+          if (x < width) {
+            const pIdx = (y * width + x) * 4;
+            const a = imgData[pIdx + 3];
+            const lum = a < 128 ? 255 : (0.299 * imgData[pIdx] + 0.587 * imgData[pIdx + 1] + 0.114 * imgData[pIdx + 2]);
+            if (lum < threshold) {
+              byte |= (0x80 >> bit);
+            }
+          }
+        }
+        raster[offset++] = byte;
+      }
+    }
+    return raster;
+  }
+
+  async function printElementToThermal(element, { widthDots = 576, feedLines = 4, autoCut = true, threshold = 165 } = {}) {
+    if (!isThermalPrinterConnected()) {
+      throw new Error("NOT_CONNECTED");
+    }
+    if (typeof global.html2canvas === "undefined") {
+      throw new Error("html2canvas library is missing.");
+    }
+    if (!element) {
+      throw new Error("Receipt element not found.");
+    }
+
+    // Clone receipt into a clean offscreen white container at exact 80mm dot width (576px)
+    const wrapper = document.createElement("div");
+    wrapper.style.position = "fixed";
+    wrapper.style.left = "-9999px";
+    wrapper.style.top = "0";
+    wrapper.style.width = `${widthDots}px`;
+    wrapper.style.background = "#ffffff";
+    wrapper.style.color = "#000000";
+    wrapper.style.padding = "16px 20px";
+    wrapper.style.fontFamily = "'Segoe UI', 'Padauk', Arial, sans-serif";
+    wrapper.style.fontSize = "22px";
+    wrapper.style.lineHeight = "1.4";
+    wrapper.style.boxSizing = "border-box";
+
+    const clone = element.cloneNode(true);
+    clone.style.display = "block";
+    clone.style.visibility = "visible";
+    clone.style.position = "static";
+    clone.style.width = "100%";
+    clone.style.maxWidth = "none";
+    clone.querySelectorAll("table").forEach(t => {
+      t.style.width = "100%";
+      t.style.fontSize = "20px";
+      t.style.borderCollapse = "collapse";
+    });
+    clone.querySelectorAll("th, td").forEach(cell => {
+      cell.style.padding = "5px 2px";
+    });
+    clone.querySelectorAll("img").forEach(img => {
+      img.style.maxHeight = "90px";
+    });
+
+    wrapper.appendChild(clone);
+    document.body.appendChild(wrapper);
+
+    let canvas;
+    try {
+      canvas = await global.html2canvas(wrapper, {
+        scale: 1,
+        width: widthDots,
+        backgroundColor: "#ffffff",
+        useCORS: true
+      });
+    } finally {
+      document.body.removeChild(wrapper);
+    }
+
+    // Ensure canvas width is exact multiple of 8 for ESC/POS raster
+    const targetW = Math.floor(canvas.width / 8) * 8;
+    let printCanvas = canvas;
+    if (canvas.width !== targetW) {
+      printCanvas = document.createElement("canvas");
+      printCanvas.width = targetW;
+      printCanvas.height = canvas.height;
+      const pctx = printCanvas.getContext("2d");
+      pctx.fillStyle = "#ffffff";
+      pctx.fillRect(0, 0, targetW, canvas.height);
+      pctx.drawImage(canvas, 0, 0);
+    }
+
+    const initCmd = new Uint8Array([0x1B, 0x40]); // ESC @
+    const rasterCmd = canvasToEscPosRaster(printCanvas, threshold);
+    const feedCmd = new Uint8Array([0x1B, 0x64, Math.max(0, Math.min(10, feedLines))]); // ESC d n
+    const cutCmd = autoCut ? new Uint8Array([0x1D, 0x56, 0x42, 0x00]) : new Uint8Array([]); // GS V 66 0
+
+    await writeBleChunks(initCmd);
+    await writeBleChunks(rasterCmd);
+    await writeBleChunks(feedCmd);
+    if (cutCmd.length > 0) await writeBleChunks(cutCmd);
+
+    return true;
+  }
+
   global.Core = {
     KEYS,
     DEFAULT_SETTINGS,
@@ -1621,6 +1834,12 @@
     getOriginalPriceBackup,
     previewRepriceByYuanRate,
     applyRepriceByYuanRate,
-    restoreOriginalPrices
+    restoreOriginalPrices,
+    // Thermal Printer (Web Bluetooth ESC/POS)
+    isThermalPrinterConnected,
+    getThermalPrinterName,
+    connectThermalPrinter,
+    disconnectThermalPrinter,
+    printElementToThermal
   };
 })(window);
